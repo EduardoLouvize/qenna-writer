@@ -90,7 +90,7 @@ private:
     QWidget* m_brushRow = nullptr;
     QLabel* m_sizeCap = nullptr;
     QLabel* m_brushCap = nullptr;
-    QHash<QString, QToolButton*> m_sizeBtns, m_rmodeBtns, m_rkindBtns, m_scaleBtns, m_wallBtns, m_orchBtns, m_tentBtns;
+    QHash<QString, QToolButton*> m_sizeBtns, m_rmodeBtns, m_rkindBtns, m_scaleBtns, m_wallBtns, m_orchBtns, m_tentBtns, m_aldeiaBtns;
     QComboBox* m_styleBox = nullptr;
     QWidget* m_wallRow = nullptr;
     QWidget* m_treeRow = nullptr;
@@ -98,6 +98,7 @@ private:
     QComboBox* m_treeBox = nullptr;          // a árvore do pincel Floresta (nove: lista, não pílulas)
     QWidget* m_orchRow = nullptr;            // pincel Pomar: pomar · vinhedo · lavanda
     QWidget* m_tentRow = nullptr;            // pincel Acampamento: exército · nômade
+    QWidget* m_aldeiaRow = nullptr;          // pincel Aldeia: tradicional · Parapuã (sci-fi)
     QSlider* m_brush = nullptr;
     QLabel* m_brushValue = nullptr;
     QToolButton* m_selectBtn = nullptr;

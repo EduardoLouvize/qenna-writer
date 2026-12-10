@@ -162,6 +162,8 @@ bool paintCity(const World& w, Info& info, double x, double y, double r);
 bool paintTrees(World& w, Info& info, double x, double y, double r, const QString& mode);
 // leva 5: Acampamento (mode army = barracas em fileira · nomad = iurtas), Ruínas e Cais (na água rente à costa)
 bool paintTents(const World& w, Info& info, double x, double y, double r, const QString& mode);
+// leva Parapuã: Aldeia (mode trad = ocas/malocas tradicionais · sci = ocas/malocas de Parapuã)
+bool paintAldeia(const World& w, Info& info, double x, double y, double r, const QString& mode);
 bool paintRuins(const World& w, Info& info, double x, double y, double r);
 bool paintDocks(const World& w, Info& info, double x, double y, double r);
 bool addWall(Info& info, const Path& pts, const QString& kind = QString());

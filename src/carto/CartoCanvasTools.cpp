@@ -564,6 +564,7 @@ void Canvas::buildDab(double x, double y)
     else if (k == QLatin1String("rocks")) paintTrees(*m_world, in, x, y, m_opts.buildBrush, QStringLiteral("rocks"));
     else if (k == QLatin1String("orchard")) paintFieldsUser(*m_world, in, x, y, m_opts.buildBrush * 1.4, m_opts.orchardMode);
     else if (k == QLatin1String("tents")) paintTents(*m_world, in, x, y, m_opts.buildBrush, m_opts.tentMode);
+    else if (k == QLatin1String("aldeia")) paintAldeia(*m_world, in, x, y, m_opts.buildBrush, m_opts.aldeiaMode);
     else if (k == QLatin1String("ruinsb")) paintRuins(*m_world, in, x, y, m_opts.buildBrush);
     else if (k == QLatin1String("docks")) paintDocks(*m_world, in, x, y, m_opts.buildBrush);
 }
@@ -833,7 +834,7 @@ void Canvas::drawToolOverlay(QPainter& p, const SceneState& st)
         }
         if (kind == QLatin1String("village") || kind == QLatin1String("city") || kind == QLatin1String("fields") || kind == QLatin1String("forest")
             || kind == QLatin1String("rocks") || kind == QLatin1String("erase") || kind == QLatin1String("orchard") || kind == QLatin1String("tents")
-            || kind == QLatin1String("ruinsb") || kind == QLatin1String("docks"))
+            || kind == QLatin1String("aldeia") || kind == QLatin1String("ruinsb") || kind == QLatin1String("docks"))
             cursorRing(m_opts.buildBrush * (kind == QLatin1String("fields") || kind == QLatin1String("orchard") ? 1.4 : 1), kind == QLatin1String("erase") ? QColor(232, 140, 120) : QColor(240, 232, 214));
     } else if (m_tool == Tool::Names) {
         if (m_nameNew && m_trail.size() >= 2) {

@@ -1310,6 +1310,17 @@ const QHash<QString, std::vector<ArtLight>>& lightTable()
         { "academy", { { 4.4, 0, 2.6, 3.0, "window", 0.9 }, { -4.4, 0, 2.6, 3.0, "window", 0.8 }, { 5.0, 0, 7.4, 1.6, "window", 0.8 } } },
         { "watchtower", { { 0, 0, 8.2, 3.2, "fire", 1 } } },
         { "shrine", { { 1.4, -1.6, 1.2, 1.6, "lantern", 1 }, { 1.4, 1.6, 1.2, 1.6, "lantern", 1 }, { -1.0, 0, 1.4, 2.2, "window", 0.7 } } },
+        // leva Parapuã
+        { "oka", { { 0, 0, 1.2, 2.0, "fire", 0.6 } } },
+        { "maloca", { { -1.8, 0, 1.2, 2.4, "fire", 0.7 }, { 1.8, 0, 1.2, 2.4, "fire", 0.7 } } },
+        { "okara", { { 0, 0, 1.0, 3.6, "fire", 1.0 } } },
+        { "oka_sci", { { 0, 0, 4.5, 2.6, "fairy", 0.9 }, { 1.8, 0, 1.2, 1.8, "ghost", 0.65 } } },
+        { "maloca_sci", { { 0, 0, 5.2, 3.6, "fairy", 0.95 }, { -3.2, 0, 1.4, 2.2, "ghost", 0.7 }, { 3.2, 0, 1.4, 2.2, "ghost", 0.7 } } },
+        { "praca_sci", { { 0, 0, 3.4, 4.8, "fairy", 1.0 }, { -4.9, 0, 2.6, 2.4, "holy", 0.85 } } },
+        { "barreira_sci", { { 0, 0, 8.6, 5.2, "fairy", 1.0 }, { 0, 0, 4.2, 3.4, "ghost", 0.85 } } },
+        { "lab_sci", { { 0, 0, 4.2, 4.4, "fairy", 0.95 }, { 0, 0, 7.9, 2.2, "ghost", 0.9 } } },
+        { "skiff_sci", { { -3.6, 0, 0.9, 2.4, "fairy", 0.85 } } },
+        { "luzponte_sci", { { -5.8, 0, 3.2, 2.8, "fairy", 0.95 }, { 5.8, 0, 3.2, 2.8, "fairy", 0.95 }, { 0, 0, 2.7, 3.2, "ghost", 0.8 } } },
     };
     return t;
 }
@@ -1317,6 +1328,7 @@ const QHash<QString, std::vector<ArtLight>>& lightTable()
 
 bool drawArt(QPainter& p, const Art& a, const Cam& cam, const RGB& realmCol)
 {
+    if (drawArtParapua(p, a, cam, realmCol)) return true;    // leva Parapuã: indígenas e sci-fi na floresta
     if (drawArt4(p, a, cam, realmCol)) return true;          // leva 4: castelos novos e os monumentos grandes
     const QString& k = a.kind;
     if (k == QLatin1String("castle")) {

@@ -61,6 +61,7 @@ struct ToolOpts {
     QString treeMode = QStringLiteral("auto");       // pincel Floresta: auto (do clima) · broad · pine · palm · cherry · autumn · dead · mushroom · crystal
     int orchardMode = 4;                             // pincel Pomar: 4 pomar · 5 vinhedo · 6 lavanda
     QString tentMode = QStringLiteral("army");       // pincel Acampamento: army (barracas em fileira) · nomad (iurtas)
+    QString aldeiaMode = QStringLiteral("trad");     // pincel Aldeia: trad (ocas/malocas tradicionais) · sci (Parapuã)
     QString wallKind;                                // muralha: "" pedra · wood paliçada
     double buildBrush = 14;
     QString roadMode = QStringLiteral("route");      // route · hand

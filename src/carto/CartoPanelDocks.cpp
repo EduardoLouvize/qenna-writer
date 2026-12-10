@@ -34,6 +34,7 @@ QString buildKindName(const QString& k)
     if (k == QLatin1String("rocks")) return Panel::tr("Rochedos");
     if (k == QLatin1String("orchard")) return Panel::tr("Pomar");
     if (k == QLatin1String("tents")) return Panel::tr("Acampamento");
+    if (k == QLatin1String("aldeia")) return Panel::tr("Aldeia");
     if (k == QLatin1String("ruinsb")) return Panel::tr("Ruínas");
     if (k == QLatin1String("docks")) return Panel::tr("Cais");
     return artName(k);

@@ -200,6 +200,19 @@ QString artName(const QString& kind)
     if (kind == QLatin1String("academy")) return QCoreApplication::translate("carto", "Academia");
     if (kind == QLatin1String("watchtower")) return QCoreApplication::translate("carto", "Posto de Vigia");
     if (kind == QLatin1String("shrine")) return QCoreApplication::translate("carto", "Santuário");
+    if (kind == QLatin1String("oka")) return QCoreApplication::translate("carto", "Oka");
+    if (kind == QLatin1String("maloca")) return QCoreApplication::translate("carto", "Maloca");
+    if (kind == QLatin1String("okara")) return QCoreApplication::translate("carto", "Praça Central");
+    if (kind == QLatin1String("canoa")) return QCoreApplication::translate("carto", "Canoa");
+    if (kind == QLatin1String("igarite")) return QCoreApplication::translate("carto", "Igarité");
+    if (kind == QLatin1String("jangada")) return QCoreApplication::translate("carto", "Jangada");
+    if (kind == QLatin1String("oka_sci")) return QCoreApplication::translate("carto", "Oka Ressonante");
+    if (kind == QLatin1String("maloca_sci")) return QCoreApplication::translate("carto", "Maloca Tecnológica");
+    if (kind == QLatin1String("praca_sci")) return QCoreApplication::translate("carto", "Praça de Parapuã");
+    if (kind == QLatin1String("barreira_sci")) return QCoreApplication::translate("carto", "Torre de Barreira");
+    if (kind == QLatin1String("lab_sci")) return QCoreApplication::translate("carto", "Cúpula de Ressonância");
+    if (kind == QLatin1String("skiff_sci")) return QCoreApplication::translate("carto", "Canoa de Parapuã");
+    if (kind == QLatin1String("luzponte_sci")) return QCoreApplication::translate("carto", "Ponte de Luz");
     return QCoreApplication::translate("carto", "Artefato");
 }
 
@@ -225,6 +238,14 @@ const std::vector<ArtSpec>& artSpecs()
         { "monastery", 6.5, 7, false, false, 'f' }, { "palace", 10, 12, false, false, 'f' }, { "inn", 5.2, 6.5, false, false, 't' },
         { "watermill", 5, 6, false, false, 't' }, { "observatory", 3.6, 10, false, false, 'f' }, { "academy", 7.6, 13.5, false, false, 't' },
         { "watchtower", 2.4, 11, false, false, 'f' }, { "shrine", 7, 5.5, false, false, 'f' },
+        // leva Parapuã: indígenas tradicionais e bio-sci-fi na floresta
+        { "oka", 4.2, 4.5, false, false, 'f' }, { "maloca", 6.8, 5.5, false, false, 't' },
+        { "okara", 8.0, 3.2, false, false, 0 }, { "canoa", 3.8, 1.8, true, false, 's' },
+        { "igarite", 5.6, 3.4, true, false, 's' }, { "jangada", 4.8, 6.2, true, false, 's' },
+        { "oka_sci", 4.6, 5.2, false, false, 'f' }, { "maloca_sci", 7.4, 6.4, false, false, 't' },
+        { "praca_sci", 9.5, 5.8, false, false, 0 }, { "barreira_sci", 4.5, 13.0, false, false, 'f' },
+        { "lab_sci", 6.8, 8.0, false, false, 'f' }, { "skiff_sci", 5.2, 2.6, true, false, 's' },
+        { "luzponte_sci", 7.5, 5.0, false, false, 's' },
     };
     return specs;
 }
@@ -650,6 +671,33 @@ bool paintTents(const World& w, Info& info, double x, double y, double r, const 
         h.yaw = nomad ? uRand(U, 5) * M_PI * 2 : base + (uRand(U, 5) < 0.5 ? 0 : M_PI) + (uRand(U, 9) - 0.5) * 0.1;
         h.prop = fire ? QStringLiteral("fire") : nomad ? QStringLiteral("yurt") : QStringLiteral("tent");
         if (!nomad && !fire && uRand(U, 10) < 0.06) h.big = true;
+        U.houses.push_back(h);
+        made++;
+    }
+    if (made) U.ver++;
+    return made > 0;
+}
+// Aldeia / Taba: ocas e malocas tradicionais (trad) ou ressonantes de Parapuã (sci), com fogueira ocasional
+bool paintAldeia(const World& w, Info& info, double x, double y, double r, const QString& mode)
+{
+    UserLayer& U = info.user;
+    int made = 0;
+    U.scale = worldScale(w);
+    const double k = worldScale(w);
+    const bool sci = mode == QLatin1String("sci");
+    for (int it = 0; it < 6; it++) {
+        U.seq++;
+        const double a = uRand(U, 3) * M_PI * 2, rr = std::sqrt(uRand(U, 4)) * r;
+        const double px = x + std::cos(a) * rr, py = y + std::sin(a) * rr;
+        if (!solidGround(w, px, py, 2 * k, 0.5) || crowded(U, px, py, 4.4 * k, 8 * k, 4.8 * k)) continue;
+        const bool fire = uRand(U, 8) < (sci ? 0.08 : 0.1) && std::none_of(U.houses.begin(), U.houses.end(), [&](const House& o) {
+            return o.prop == QLatin1String("fire") && std::hypot(o.x - px, o.y - py) < 14 * k;
+        });
+        House h;
+        h.x = px; h.y = py; h.v = uRand(U, 6);
+        h.yaw = uRand(U, 5) * M_PI * 2;
+        h.prop = fire ? QStringLiteral("fire") : (sci ? QStringLiteral("oka_sci") : QStringLiteral("oka"));
+        if (!fire && uRand(U, 10) < 0.16) h.big = true;
         U.houses.push_back(h);
         made++;
     }

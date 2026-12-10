@@ -1356,6 +1356,7 @@ Faces ruinFaces(const House& o)
 }
 void drawProp5(QPainter& p, const House& o, const Cam& cam)
 {
+    if (drawPropParapua(p, o, cam)) return;
     if (o.prop == QLatin1String("tent")) {
         drawFaces(p, o.big ? pavilionFaces(o) : tentFaces(o), cam);
         if (o.big) flag(p, cam, o.x, o.y, 3.4, { 176, 58, 48 });

@@ -54,6 +54,14 @@ QString shortLabel(const QString& k)
     if (k == QLatin1String("fallenhead")) return Panel::tr("Cabeça");
     if (k == QLatin1String("watchtower")) return Panel::tr("Vigia");
     if (k == QLatin1String("tents")) return Panel::tr("Acampam.");
+    if (k == QLatin1String("okara")) return Panel::tr("Praça");
+    if (k == QLatin1String("oka_sci")) return Panel::tr("Oka Sci");
+    if (k == QLatin1String("maloca_sci")) return Panel::tr("Maloca Sci");
+    if (k == QLatin1String("praca_sci")) return Panel::tr("Auditório");
+    if (k == QLatin1String("barreira_sci")) return Panel::tr("Barreira");
+    if (k == QLatin1String("lab_sci")) return Panel::tr("Cúpula");
+    if (k == QLatin1String("skiff_sci")) return Panel::tr("Canoa Sci");
+    if (k == QLatin1String("luzponte_sci")) return Panel::tr("Ponte Luz");
     return buildKindName(k);
 }
 
@@ -97,6 +105,21 @@ QString tipOf(const QString& k)
         { "watchtower", QT_TRANSLATE_NOOP("carto::Panel", "Posto de vigia de madeira com braseiro") }, { "shrine", QT_TRANSLATE_NOOP("carto::Panel", "Santuário com os portais em fila") },
         { "orchard", QT_TRANSLATE_NOOP("carto::Panel", "Pincel de pomar, vinhedo e lavanda") }, { "tents", QT_TRANSLATE_NOOP("carto::Panel", "Pincel de acampamento: barracas ou iurtas") },
         { "ruinsb", QT_TRANSLATE_NOOP("carto::Panel", "Pincel de ruínas") }, { "docks", QT_TRANSLATE_NOOP("carto::Panel", "Pincel de cais: pinte na beira da água") },
+        // leva Parapuã
+        { "aldeia", QT_TRANSLATE_NOOP("carto::Panel", "Pincel de aldeia: ocas e malocas tradicionais ou Parapuã") },
+        { "oka", QT_TRANSLATE_NOOP("carto::Panel", "Oka tradicional de palha") },
+        { "maloca", QT_TRANSLATE_NOOP("carto::Panel", "Maloca comunal tradicional") },
+        { "okara", QT_TRANSLATE_NOOP("carto::Panel", "Praça central da aldeia com fogueira") },
+        { "canoa", QT_TRANSLATE_NOOP("carto::Panel", "Canoa tradicional: clique na água") },
+        { "igarite", QT_TRANSLATE_NOOP("carto::Panel", "Igarité com toldo de palha: clique na água") },
+        { "jangada", QT_TRANSLATE_NOOP("carto::Panel", "Jangada à vela: clique na água") },
+        { "oka_sci", QT_TRANSLATE_NOOP("carto::Panel", "Oka ressonante (Parapuã)") },
+        { "maloca_sci", QT_TRANSLATE_NOOP("carto::Panel", "Maloca tecnológica com claraboia luminosa") },
+        { "praca_sci", QT_TRANSLATE_NOOP("carto::Panel", "Praça central de plataformas concêntricas e ondas estacionárias") },
+        { "barreira_sci", QT_TRANSLATE_NOOP("carto::Panel", "Torre emissora de barreira de ondas estacionárias") },
+        { "lab_sci", QT_TRANSLATE_NOOP("carto::Panel", "Cúpula de ressonância integrada à mata") },
+        { "skiff_sci", QT_TRANSLATE_NOOP("carto::Panel", "Canoa fluvial bio-sci-fi: clique na água") },
+        { "luzponte_sci", QT_TRANSLATE_NOOP("carto::Panel", "Ponte de luz sólida entre pilares de insígnia") },
     };
     const char* t = tips.value(k, nullptr);
     return t ? Panel::tr(t) : buildKindName(k);
@@ -132,7 +155,7 @@ QString styleOfItem(const QString& item) { const int i = item.indexOf(QLatin1Cha
 bool isPaintBrush(const QString& k)
 {
     return k == QLatin1String("village") || k == QLatin1String("city") || k == QLatin1String("fields") || k == QLatin1String("forest") || k == QLatin1String("rocks")
-        || k == QLatin1String("erase") || k == QLatin1String("orchard") || k == QLatin1String("tents") || k == QLatin1String("ruinsb") || k == QLatin1String("docks");
+        || k == QLatin1String("erase") || k == QLatin1String("orchard") || k == QLatin1String("tents") || k == QLatin1String("aldeia") || k == QLatin1String("ruinsb") || k == QLatin1String("docks");
 }
 bool isBrushKind(const QString& k) { return isPaintBrush(k) || k == QLatin1String("wall") || k == QLatin1String("road"); }
 
@@ -296,16 +319,19 @@ void paintItem(QPainter& p, const QString& kind, const QString& style, const spr
         spr::drawField(p, b, cam);
         return;
     }
-    if (kind == QLatin1String("tents") || kind == QLatin1String("ruinsb")) {
+    if (kind == QLatin1String("tents") || kind == QLatin1String("ruinsb") || kind == QLatin1String("aldeia")) {
         disc(p, cam, 9, kLand);
-        struct Pc { double x, y, yaw, v; const char* prop; };
+        struct Pc { double x, y, yaw, v; const char* prop; bool big; };
         std::vector<Pc> ps = kind == QLatin1String("tents")
-            ? std::vector<Pc>{ { -4, -3, 0.3, 0.1, "tent" }, { -0.5, -4, 0.3, 0.5, "tent" }, { 3, -4.5, 0.3, 0.8, "tent" }, { -4.5, 1.5, 0.3, 0.3, "tent" },
-                               { 4, 2.5, 0, 0.6, "yurt" }, { 0, 1.5, 0, 0.2, "fire" }, { -1.5, 5, 0.3, 0.9, "tent" } }
-            : std::vector<Pc>{ { -3.5, -2.5, 0.4, 0.05, "ruin" }, { 3, -3, 0.2, 0.25, "ruin" }, { -2, 3.5, 0.9, 0.85, "ruin" }, { 3.5, 3, 0.1, 0.45, "ruin" } };
+            ? std::vector<Pc>{ { -4, -3, 0.3, 0.1, "tent", false }, { -0.5, -4, 0.3, 0.5, "tent", false }, { 3, -4.5, 0.3, 0.8, "tent", false }, { -4.5, 1.5, 0.3, 0.3, "tent", false },
+                               { 4, 2.5, 0, 0.6, "yurt", false }, { 0, 1.5, 0, 0.2, "fire", false }, { -1.5, 5, 0.3, 0.9, "tent", false } }
+            : kind == QLatin1String("aldeia")
+            ? std::vector<Pc>{ { -4.2, -2.5, 0.2, 0.2, "oka", false }, { 3.2, -3.0, 0.6, 0.5, "oka", true }, { -3.5, 3.2, 1.1, 0.8, "oka_sci", false },
+                               { 3.5, 2.8, 0.1, 0.4, "oka_sci", false }, { 0, 0.2, 0, 0.2, "fire", false } }
+            : std::vector<Pc>{ { -3.5, -2.5, 0.4, 0.05, "ruin", false }, { 3, -3, 0.2, 0.25, "ruin", false }, { -2, 3.5, 0.9, 0.85, "ruin", false }, { 3.5, 3, 0.1, 0.45, "ruin", false } };
         const double ca = std::cos(kVA), sa = std::sin(kVA);
         std::sort(ps.begin(), ps.end(), [&](const Pc& a, const Pc& b) { return sa * a.x + ca * a.y < sa * b.x + ca * b.y; });
-        for (const Pc& q : ps) { House h; h.x = q.x; h.y = q.y; h.yaw = q.yaw; h.v = q.v; h.prop = QString::fromLatin1(q.prop); spr::drawProp(p, h, cam); }
+        for (const Pc& q : ps) { House h; h.x = q.x; h.y = q.y; h.yaw = q.yaw; h.v = q.v; h.big = q.big; h.prop = QString::fromLatin1(q.prop); spr::drawProp(p, h, cam); }
         return;
     }
     if (kind == QLatin1String("docks")) {
@@ -414,13 +440,15 @@ BuildBar::BuildBar(QWidget* host, Canvas* canvas, Doc* doc) : QObject(host), m_h
         { QStringLiteral("uni"), Panel::tr("Únicos"), QStringLiteral("tower"),
           { "tower", "watchtower", "lighthouse", "windmill", "watermill", "inn", "observatory", "temple", "ruins", "bridge" } },
         { QStringLiteral("brs"), Panel::tr("Pincéis"), QStringLiteral("house"),
-          { "village", "city", "fields", "orchard", "forest", "rocks", "tents", "ruinsb", "docks", "wall", "road", "erase" } },
+          { "village", "city", "fields", "orchard", "forest", "rocks", "tents", "aldeia", "ruinsb", "docks", "wall", "road", "erase" } },
         { QStringLiteral("more"), Panel::tr("Mais"), QStringLiteral("a-statue"),
           { "statue", "palace", "cathedral", "monastery", "academy", "shrine", "market", "aqueduct", "colosseum", "cave", "mine", "mage", "greattree", "stones", "camp" } },
         { QStringLiteral("leg"), Panel::tr("Lendas"), QStringLiteral("a-dragon"), { "dragon", "bones", "portal", "floatisland", "sword", "heads", "fallenhead" } },
-        { QStringLiteral("sea"), Panel::tr("Mar"), QStringLiteral("a-longship"), { "ship", "longship", "wreck", "seaserpent", "kraken" } },
+        { QStringLiteral("sea"), Panel::tr("Mar"), QStringLiteral("a-longship"), { "ship", "longship", "canoa", "igarite", "jangada", "skiff_sci", "wreck", "seaserpent", "kraken" } },
         { QStringLiteral("mon"), Panel::tr("Monumentos"), QStringLiteral("a-pyramid"),
           { "colossus", "guardians", "seatedgod", "equestrian", "angel", "sphinx", "totem", "arch", "pyramid", "ziggurat", "pagoda", "obelisk", "graveyard", "farm" } },
+        { QStringLiteral("par"), Panel::tr("Parapuã"), QStringLiteral("a-greattree"),
+          { "aldeia", "oka", "maloca", "okara", "canoa", "igarite", "jangada", "oka_sci", "maloca_sci", "praca_sci", "barreira_sci", "lab_sci", "skiff_sci", "luzponte_sci" } },
     };
     auto btn = [this](QWidget* parent, const QString& iconName, const QString& tip, const QString& obj = QStringLiteral("cartoBtn")) {
         auto* b = new QToolButton(parent);
@@ -470,7 +498,7 @@ BuildBar::BuildBar(QWidget* host, Canvas* canvas, Doc* doc) : QObject(host), m_h
     m_catCol->setAttribute(Qt::WA_StyledBackground, true);
     m_catCol->setFixedWidth(132);
     auto* cl = new QVBoxLayout(m_catCol);
-    cl->setContentsMargins(6, 6, 6, 6);
+    cl->setContentsMargins(6, 4, 6, 4);
     cl->setSpacing(1);
     cl->addStretch();
     for (const Cat& c : m_cats) {
@@ -480,8 +508,8 @@ BuildBar::BuildBar(QWidget* host, Canvas* canvas, Doc* doc) : QObject(host), m_h
         b->setCheckable(true);
         b->setCursor(Qt::PointingHandCursor);
         b->setFocusPolicy(Qt::NoFocus);
-        b->setIconSize(QSize(15, 15));
-        b->setFixedHeight(19);          // sete categorias na faixa de 158 px
+        b->setIconSize(QSize(14, 14));
+        b->setFixedHeight(17);          // oito categorias na faixa de 158 px
         b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         const QString id = c.id;
         connect(b, &QPushButton::clicked, this, [this, id]() { pickCat(id); });
@@ -580,6 +608,14 @@ BuildBar::BuildBar(QWidget* host, Canvas* canvas, Doc* doc) : QObject(host), m_h
          { Panel::tr("Barracas em fileira, de vez em quando um pavilhão com bandeira"), Panel::tr("Iurtas espalhadas") },
          [this](const QString& v) { m_canvas->opts().tentMode = v; if (changed) changed(); });
     hl->addWidget(m_tentRow);
+    // aldeia: tradicional ou Parapuã (sci-fi)
+    m_aldeiaRow = new QWidget(head);
+    auto* all = new QHBoxLayout(m_aldeiaRow);
+    all->setContentsMargins(0, 0, 0, 0);
+    mini(m_aldeiaRow, all, m_aldeiaBtns, { QStringLiteral("trad"), QStringLiteral("sci") }, { Panel::tr("Tradicional"), Panel::tr("Parapuã") },
+         { Panel::tr("Ocas e malocas tradicionais de palha com fogueira"), Panel::tr("Ocas e malocas ressonantes de Parapuã") },
+         [this](const QString& v) { m_canvas->opts().aldeiaMode = v; if (changed) changed(); });
+    hl->addWidget(m_aldeiaRow);
     m_roadRow = new QWidget(head);
     auto* rr = new QHBoxLayout(m_roadRow);
     rr->setContentsMargins(0, 0, 0, 0);
@@ -896,6 +932,8 @@ void BuildBar::syncCtx()
     for (auto it = m_orchBtns.begin(); it != m_orchBtns.end(); ++it) it.value()->setChecked(it.key().toInt() == o.orchardMode);
     m_tentRow->setVisible(k == QLatin1String("tents"));
     for (auto it = m_tentBtns.begin(); it != m_tentBtns.end(); ++it) it.value()->setChecked(it.key() == o.tentMode);
+    m_aldeiaRow->setVisible(k == QLatin1String("aldeia"));
+    for (auto it = m_aldeiaBtns.begin(); it != m_aldeiaBtns.end(); ++it) it.value()->setChecked(it.key() == o.aldeiaMode);
     const int cs = selCastle ? sel->size : o.castleSize;
     for (auto it = m_sizeBtns.begin(); it != m_sizeBtns.end(); ++it) it.value()->setChecked(it.key().toInt() == cs);
     m_roadRow->setVisible(k == QLatin1String("road"));

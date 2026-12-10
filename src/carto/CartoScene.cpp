@@ -1003,10 +1003,12 @@ void Scene::drawLights(QPainter& p, const SceneState& st, double night)
             for (const Path& br : info.bridges) { add(br[0][0], br[0][1], 1.6, 1.6 * k, "lantern", 0.8); add(br.back()[0], br.back()[1], 1.6, 1.6 * k, "lantern", 0.8); }
         }
         for (const House& h : U.houses) {
-            if (!h.prop.isEmpty()) {     // leva 5: peças dos pincéis (fogueira, cais, iurta)
+            if (!h.prop.isEmpty()) {     // leva 5: peças dos pincéis (fogueira, cais, iurta) + Parapuã (oka, oka_sci)
                 if (h.prop == QLatin1String("fire")) add(h.x, h.y, 0.9 * k, 2.8 * k, "torch", 1);
                 else if (h.prop == QLatin1String("pier")) add(h.x1, h.y1, 1.6, 1.9 * k, "lantern", 0.9);
                 else if (h.prop == QLatin1String("yurt") && fr(h.v * 7.31) < 0.4) add(h.x, h.y, 0.8 * k, 1.8 * k, "window", 0.6);
+                else if (h.prop == QLatin1String("oka") && fr(h.v * 7.31) < 0.45) add(h.x, h.y, 0.8 * k, 1.9 * k, "fire", 0.65);
+                else if (h.prop == QLatin1String("oka_sci") && fr(h.v * 7.31) < 0.85) add(h.x, h.y, 2.6 * k, 2.2 * k, "fairy", 0.8);
                 continue;
             }
             if (!h.city) { house(h.x, h.y, h.v, h.floors); continue; }

@@ -91,4 +91,8 @@ void drawFieldCrop(QPainter& p, const Field& f, const Cam& cam);
 // estilos de castelo, na ordem do catálogo
 const QStringList& castleStyles();
 
+// leva Parapuã (CartoSpritesParapua.cpp): elementos indígenas tradicionais e sci-fi na floresta
+bool drawArtParapua(QPainter& p, const Art& a, const Cam& cam, const RGB& realmCol);
+bool drawPropParapua(QPainter& p, const House& h, const Cam& cam);
+
 } // namespace carto::spr
