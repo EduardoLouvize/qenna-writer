@@ -46,12 +46,15 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
 
-          # Localiza bin/ do Qt a partir de Qt6_DIR (pode ser raiz mingw_64 ou lib/cmake/Qt6)
+          # Localiza bin/ do Qt a partir de QT_ROOT_DIR (ou Qt6_DIR como fallback)
           $qtBin = $null
-          $qtCandidates = @(
-            (Join-Path $env:Qt6_DIR 'bin'),
-            (Join-Path $env:Qt6_DIR '..\..\..\bin')
-          )
+          $qtCandidates = @()
+          foreach ($base in @($env:QT_ROOT_DIR, $env:Qt6_DIR)) {
+            if ($base) {
+              $qtCandidates += (Join-Path $base 'bin')
+              $qtCandidates += (Join-Path $base '..\..\..\bin')
+            }
+          }
           foreach ($c in $qtCandidates) {
             $resolved = Resolve-Path $c -ErrorAction SilentlyContinue
             if ($resolved -and (Test-Path (Join-Path $resolved.Path 'windeployqt.exe'))) {
@@ -60,7 +63,7 @@ jobs:
             }
           }
           if (-not $qtBin) {
-            throw "Nao foi possivel localizar windeployqt.exe a partir de Qt6_DIR='$env:Qt6_DIR'"
+            throw "Nao foi possivel localizar windeployqt.exe a partir de QT_ROOT_DIR='$env:QT_ROOT_DIR' Qt6_DIR='$env:Qt6_DIR'"
           }
 
           # Localiza mingw1310_64\bin instalado pelo Qt
