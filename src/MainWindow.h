@@ -8,9 +8,12 @@
 #include <functional>
 #include "ConstrutorStore.h"
 #include "TerritorioStore.h"
+class WorldStore;
+class CriadorWindow;
 #include "DialogueStore.h"
 #include "EditorHost.h"
 #include "MemoriesStore.h"
+#include "GanchoStore.h"
 #include "PresenceTypes.h"
 #include "RepetitionDetector.h"
 #include "BookSeams.h"
@@ -82,6 +85,7 @@ class AmbienceManager;
 class AmbiencePanel;
 class GlossaryStore;
 class HelpPanel;
+class OnboardingTour;
 class GlossaryAddPopup;
 class MemoriesStore;
 class MemoryAddPopup;
@@ -109,11 +113,12 @@ class QProgressBar;
 class QTextBrowser;
 class AutoNavHint;
 class PageGlow;
+class TypistOverlay;
 class QToolButton;
 class FindBar;
 class GlobalSearchPanel;
 
-namespace carto { class Panel; }
+namespace carto { class Panel; struct ProjectLink; }
 
 class MainWindow : public QMainWindow
 {
@@ -125,6 +130,11 @@ public:
 
     void setAvailableFontFamilies(const QStringList &families);
     bool hasProjectLoaded() const { return !projectRoot.isEmpty(); }
+#ifdef Q_OS_LINUX
+    // Teste do .deb na nuvem (QENNA_TEST_DEB_UPDATE no main.cpp): instala o
+    // .deb dado pelo mesmo caminho da atualização de verdade.
+    void runDebUpdateTest(const QString& debPath) { launchDownloadedInstaller(debPath); }
+#endif
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -175,6 +185,9 @@ private:
     void positionGlobalSearchPanel();
 
     void setFontFamily(const QString &family);
+    // Fonte só do trecho selecionado (ou do que for digitado daqui em diante);
+    // vazio devolve o trecho pra fonte do projeto. Ver TrechoFont.h.
+    void setTrechoFont(const QString &family);
     void setFontSize(qreal pt);
     void setLineHeight(int percent);
     void applyProjectTypeDefaults();
@@ -182,6 +195,14 @@ private:
     QMap<QString, int> screenplayLocations() const;
     void updateScreenplayGuide();
     void importFountainIntoProject(const QString& path);
+    // Livro com o nome do projeto (vira o ativo). Devolve o id.
+    QString createDefaultManuscript();
+    // Projeto novo: livro + Capítulo 1 aberto no editor.
+    bool seedFirstChapter();
+    // O "?" de cada painel (10/12/2026): o passo a passo daquele painel, na hora,
+    // mesmo pra quem já viu ou recusou a ajuda do projeto novo.
+    void showPanelTips(const QString& id);
+    bool m_forceTips = false;   // toolTipsDue diz sim enquanto o "?" pede
     void onAlignmentRequested(Qt::Alignment alignment, TopToolbar::AlignScope scope);
     void setFirstLineIndent(bool enabled);
     void setParagraphSpacingBefore(int px);
@@ -199,6 +220,23 @@ private:
     void onNewProjectRequested();
     void onNewIdeaRequested();
     void maybeOfferThemeWelcome();
+    // Passeio de boas-vindas (07/12/2026; MainWindowTour.cpp): a janelinha no
+    // projeto novo e os balões nas barras. invite=false: direto no passeio (Ajuda).
+    void maybeOfferTour();
+    void startTour(bool invite);
+    // Dicas das ferramentas (07/12/2026): é hora de mostrar as desta ferramenta?
+    bool toolTipsDue(const QString& id) const;
+    void markToolTipsSeen(const QString& id);
+    void replayToolTips();   // Ajuda › "Rever as dicas das ferramentas"
+    // As das ferramentas da janela (Tutorial Lab 2, MainWindowToolTips.cpp): um
+    // vigia vê qual está aberta e solta os balões dela na primeira vez.
+    void armToolTips();
+    void pollToolTips();
+    bool toolTipToolOpen(const QString& id) const;
+    void startToolTipsFor(const QString& id);
+    QTimer* m_toolTipPoll = nullptr;
+    QPointer<OnboardingTour> m_toolTip;
+    QString m_toolTipId, m_toolTipCandidate;
     void onOpenProjectRequested();
     void onSettingsRequested();
     void onExportRequested();
@@ -329,6 +367,12 @@ private:
     // Folha de personagem/cenário/objeto aberta ao lado da gaveta (sem modal):
     // uma de cada vez, e fecha ao trocar de projeto.
     QPointer<QDialog> m_elementSheet;
+    QPointer<OnboardingTour> m_tour;
+    // "O mapa se mudou de casa" (10/12/2026): uma vez, pra quem já usava o Qenna
+    // quando o Mapa saiu da LeftBar e foi morar no Criador de Mundos.
+    QPointer<OnboardingTour> m_mapMoved;
+    void maybeShowMapMoved();
+    void startMapMoved();
     QPointer<QPropertyAnimation> m_toolbarFade;
     QPointer<QPropertyAnimation> m_leftBarFade;
     // Reage a LeftBar trocar de lado (ordem no layout, hotzone do modo focado,
@@ -352,6 +396,10 @@ private:
     QString cachedUpdateSetup(const QString& version) const;
 #ifdef Q_OS_LINUX
     bool linuxSelfUpdatePossible() const;
+    // Instalado pelo .deb (em /opt/qenna-writer) e com a janela de senha do
+    // sistema (pkexec): a atualização baixa o .deb novo e instala sozinha.
+    bool linuxDebUpdatePossible() const;
+    void installDebUpdate(const QString& debPath);
 #endif
     QString updateActionText() const;
     UpdateBanner* menuUpdateBanner() const;
@@ -375,6 +423,13 @@ private:
     void addSelectionToMemory();
     // Abre a fonte da memória no editor e seleciona o trecho ("Ctrl+F" auto).
     void openMemoryInEditor(const MemoriesStore::Memory& mem);
+    // Ganchos (MainWindowGanchos.cpp).
+    bool ganchoPassageFromSelection(GanchoStore::Passage* out, QString* sourceLabel, QPoint* anchor);
+    void markSelectionAsGancho();
+    void fulfillGanchoFromSelection();
+    void openGanchoPassage(const GanchoStore::Passage& passage);
+    void ganchoNoticeAfterChange(const QString& id);
+    void checkGanchoDeadlines();
     // Abre o popup de "Salvar como menção ao sistema…" a partir da seleção atual.
     void addSelectionToConstrutorMention();
     void addSelectionToTerritorioMention();
@@ -408,8 +463,15 @@ private:
     // stores/provider injetados — o Construtor mora embutido nela, não tem
     // mais janela própria.
     TerritorioWindow* ensureTerritorioWindow();
+    // Criador de Mundos 3.0 (janela nova, em construção na branch criador-3).
+    CriadorWindow* ensureCriadorWindow();
+    void syncCriadorSources();
+    void openCriadorSystem(const QString& systemId, const QString& nodeId);
+    void openCriadorPlace(const QString& placeId, const QString& nodeId);
+    CriadorWindow* criadorWindow = nullptr;
     void showCartoPanel();
     void connectCartoProject();
+    carto::ProjectLink cartoProjectLink();
     // A sala de leitura do e-book (EbookRoom): "Ler como e-book" no menu do Q,
     // F8 e o botão de e-reader do Manuscrito. Salva o projeto antes de abrir,
     // pro disco refletir as edições (mesmo racional do onExportRequested).
@@ -473,6 +535,10 @@ private:
     void changeSelectedImageWidth(int delta);
     void changeSelectedImageAlignment(int alignment);
     void detectScenesForPending();
+    // insertedAt >= 0: uma quebra nova abriu a cena desse índice — a cena nova
+    // entra ali e as seguintes levam título, resumo e marcador junto (sem isso,
+    // uma quebra no meio do capítulo deslocava os dados das cenas de baixo).
+    void detectScenesForPendingAt(int insertedAt);
     // Deriva a presença por CENA (docKey "...::scene:<id>") a partir de quem já
     // está confirmado/auto-marcado no capítulo inteiro + match de token na cena.
     // Sem popup de confirmação própria — a confirmação já aconteceu no capítulo.
@@ -583,6 +649,11 @@ private:
     HelpPanel *helpPanel = nullptr;
     GlossaryAddPopup *glossaryAddPopup = nullptr;
     MemoriesStore *memoriesStore = nullptr;
+    // Ganchos (06/12/2026): as pontas que a história abre e o trecho que as cumpre.
+    GanchoStore *ganchoStore = nullptr;
+    class GanchosPanel *ganchosPanel = nullptr;
+    class GanchoPopup *ganchoPopup = nullptr;
+    std::optional<GanchoStore::Passage> m_pendingGancho;
     class Thesaurus *thesaurus = nullptr;
     class ThesaurusPopup *thesaurusPopup = nullptr;
     class ReadAloudController *readAloud = nullptr;
@@ -654,6 +725,9 @@ private:
     ConstrutorMentionAddPopup *construtorMentionAddPopup = nullptr;
     TerritorioMentionAddPopup *territorioMentionAddPopup = nullptr;
     TerritorioStore *territorioStore = nullptr;
+    // Criador de Mundos 3.0: facções, espécies, religiões, idiomas, dados do
+    // mundo e os campos de mundo dos donos de fora (world.json).
+    WorldStore *worldStore = nullptr;
     TerritorioWindow *territorioWindow = nullptr;
     // Memória sendo criada: preenchida em addSelectionToMemory() (texto + fonte)
     // e completada no confirmed do popup (nome + destino).
@@ -759,6 +833,8 @@ private:
     int m_wheelOverscroll = 0;
     AutoNavHint *m_autoNavHint = nullptr;
     PageGlow *m_pageGlow = nullptr;
+    // Penina Typist: a máquina de escrever na frente da folha.
+    TypistOverlay *m_typist = nullptr;
     mutable int m_pageMode = -1;   // -1 = ainda não lido do QSettings
     QTimer *m_autoNavProgressTimer = nullptr;
     int m_autoNavProgressMs = 0;

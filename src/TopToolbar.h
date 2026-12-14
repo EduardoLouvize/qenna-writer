@@ -93,6 +93,17 @@ public:
     std::function<int()> pageHeightMaximum;
 
     void setFontFamilies(const QStringList &families, const QString &current);
+    // Fonte de trecho (TrechoFont.h). O seletor, ao abrir, pergunta à MainWindow
+    // se dá pra ter fonte de trecho no que está aberto e se há seleção.
+    struct FontScope {
+        bool available = false;     // texto aberto, fora do roteiro
+        bool hasSelection = false;
+        QString trechoFamily;       // fonte própria onde o cursor está (vazio = a do projeto)
+    };
+    void setFontScopeProbe(std::function<FontScope()> probe) { m_fontScopeProbe = std::move(probe); }
+    // O cursor entrou (ou saiu) de um trecho com fonte própria: o botão mostra
+    // a fonte dele. Vazio volta a mostrar a do projeto.
+    void setTrechoFontFamily(const QString &family);
     void setFontSize(qreal pt);
     void setLineHeightPercent(int percent);
     void setFirstLineIndentEnabled(bool enabled);
@@ -117,6 +128,22 @@ public:
     QRect repetitionsButtonGlobalRect() const;
     QRect reminderButtonGlobalRect() const;
     QRect helpButtonGlobalRect() const;
+    // Passeio de boas-vindas (OnboardingTour, 07/12/2026): onde estão as partes
+    // da faixa que os balões apontam, em coordenadas globais. Retângulo vazio =
+    // a parte não está na tela (clássica, barra na lateral, faixa recolhida).
+    QRect tourFileRect() const;        // o Q
+    QRect tourSwitcherRect() const;    // o rolo, ou a fileira de abas
+    QRect tourPageRect() const;        // os botões da aba aberta
+    QRect tourCornerRect() const;      // Salvar e as opções da faixa
+    bool tourReelMode() const { return ribbonActive() && m_ribbonReelMode; }
+    int ribbonTabIndex() const { return m_ribbonTab; }
+    QList<int> ribbonTabsShown() const { return ribbonVisibleTabs(); }
+    QString ribbonTabName(int idx) const;
+    bool backstageOpen() const;        // o menu do Q aberto
+    // anchorRect público: revela o botão (troca a aba, rola o carrossel) e diz onde ele ficou.
+    QRect tourAnchorRect(QToolButton* b) const { return anchorRect(b); }
+    // Botão pelo id estável ("help", "construtor", "refMenu", "pensario", "ganchos"...).
+    QToolButton* buttonById(const QString& id) const { return m_buttonsById.value(id); }
 
     // Troca o lado da barra AO VIVO (antes exigia reiniciar o app). Reconfigura
     // orientacao, layout, folha de estilo e a natureza dos botoes de tipografia
@@ -168,6 +195,8 @@ signals:
     // Grupo Página da faixa: liga/desliga o modo de página (a MainWindow aplica).
     void pageModeToggled(bool on);
     void fontFamilyChanged(const QString &family);
+    // Fonte só do trecho; vazio = devolver o trecho à fonte do projeto.
+    void trechoFontChanged(const QString &family);
     void fontSizeChanged(qreal pt);
     void lineHeightChanged(int percent);
     void firstLineIndentToggled(bool enabled);
@@ -182,6 +211,7 @@ signals:
     void exportRequested();
     void refMenuToggleRequested();
     void pensarioToggleRequested();
+    void ganchosToggleRequested();
     void helpRequested();
     void construtorToggleRequested();
     void miraToggleRequested();
@@ -244,6 +274,7 @@ private:
     QToolButton *fullscreenButton;
     QToolButton *refMenuButton;
     QToolButton *pensarioButton;
+    QToolButton *ganchosButton = nullptr;
     QToolButton *helpButton;
     QToolButton *construtorButton;
     QToolButton *miraButton;
@@ -260,6 +291,9 @@ private:
 
     QStringList fontFamilies;
     QString currentFontFamily;
+    QString m_trechoFontFamily;     // fonte própria do trecho do cursor
+    std::function<FontScope()> m_fontScopeProbe;
+    void refreshFontButtonLabel();
     qreal currentFontSize;
     int currentLineHeightPercent;
     int currentParaSpaceBefore = 0;
@@ -339,6 +373,8 @@ private:
     QLabel *readModeBadge = nullptr;
     QLabel *focusModeBadge = nullptr;
     QLabel *indentBadge = nullptr;
+    QLabel *dropCapBadge = nullptr;
+    QLabel *typewriterBadge = nullptr;
     void positionPensarioBadge();
 
     Qt::Edge m_barSide = Qt::TopEdge;
@@ -381,6 +417,12 @@ private:
     QToolButton* m_ribbonAlign[4] = { nullptr, nullptr, nullptr, nullptr };
     QToolButton* m_ribbonScope = nullptr;
     QToolButton* m_pageButton = nullptr;
+    // Letra capitular: liga/desliga, fonte, cor e tamanho (os mesmos das Configurações).
+    QToolButton* m_dropCapButton = nullptr;
+    // Modo máquina de escrever (TypewriterMode): a linha que você escreve no meio da tela.
+    QToolButton* m_typewriterButton = nullptr;
+    class FontPickerPopup* m_dropCapPicker = nullptr;
+    void rebuildDropCapMenu();
     bool m_ribbonPeek = false;              // só abas: a faixa desceu por cima do texto
     bool m_peekFilter = false;
     int m_ribbonTargetWidth = 0;
@@ -437,6 +479,8 @@ private:
     QHash<QString, QStringList> m_groupButtons;
     bool m_editMode = false;
     QSet<QToolButton*> m_rightBarButtons;   // vazio = todos aqui
+    // Fora da barra: mora na RightBar, ou é a estrela da IA sem chave de API.
+    bool parkedButton(QToolButton* b) const;
 
     void buildGroups();
     void rebuildGroupLayout();

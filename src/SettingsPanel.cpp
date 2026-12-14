@@ -1,9 +1,14 @@
 #include "SettingsPanel.h"
+#include "ColorVision.h"
+
+#include "AiGate.h"
 #include "carto/CartoGl.h"
 #include "BugReportView.h"
 #include "BugReports.h"
 #include "ElementCreateDialog.h"
 #include "BookSeams.h"
+#include "DropCap.h"
+#include "FontPickerPopup.h"
 #include "SceneBreaks.h"
 #include "SheetDialogs.h"
 #include "GlossaryInText.h"
@@ -28,6 +33,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QFileDialog>
+#include <QFontDatabase>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -35,6 +41,7 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
@@ -250,12 +257,13 @@ SettingsPanel::SettingsPanel(QWidget* parent)
     paneLay->setContentsMargins(22, 6, 22, 20);
     paneLay->setSpacing(0);
     const QString catTitles[CategoryCount] = {
-        tr("Aparência"), tr("Escrita"), tr("Corretor"), tr("Personagens"),
+        tr("Aparência"), tr("Acessibilidade"), tr("Escrita"), tr("Corretor"), tr("Personagens"),
         tr("Timeline"), tr("Assistente de IA"), tr("Backup"), tr("Avançado"),
         BugFeed::instance()->isAuthor() ? tr("Central de bugs") : tr("Reportar um bug")
     };
     const QString catSubtitles[CategoryCount] = {
         tr("Tamanho, barras, tema e idioma."),
+        tr("Cores pra quem tem daltonismo."),
         tr("A folha, o cursor e os capítulos."),
         tr("Sublinhados no texto e dicionário."),
         tr("Como nascem, presença nas cenas e menções com @."),
@@ -618,6 +626,24 @@ SettingsPanel::SettingsPanel(QWidget* parent)
     addRow(Appearance, tr("Tema"), tr("Abre os Temas."), m_themeButton);
     connect(m_themeButton, &QPushButton::clicked, this, [this]() { emit themesRequested(); });
 
+    // Visão de cores (09/12/2026): só as cores que significam alguma coisa
+    // mudam; os temas continuam como são. Ver ColorVision.
+    auto* cvdCombo = new QComboBox(this);
+    cvdCombo->setFixedWidth(kControlWidth);
+    cvdCombo->addItem(tr("Normal"), int(ColorVision::Normal));
+    cvdCombo->addItem(tr("Protanopia (vermelho)"), int(ColorVision::Protan));
+    cvdCombo->addItem(tr("Deuteranopia (verde)"), int(ColorVision::Deutan));
+    cvdCombo->addItem(tr("Tritanopia (azul)"), int(ColorVision::Tritan));
+    cvdCombo->setCurrentIndex(qMax(0, cvdCombo->findData(int(ColorVision::mode()))));
+    addRow(Accessibility, tr("Visão de cores"), tr("Pra daltonismo: as cores que significam alguma coisa ficam fáceis de distinguir."), cvdCombo,
+           tr("Troca as cores que carregam informação (marcadores, avisos, ramos da Linha do tempo, "
+              "Outline, Lousa) por cores que esse tipo de visão distingue bem. Os temas continuam "
+              "iguais, com a arte e as fotos de sempre. Os marcadores mudam só na tela: o texto "
+              "guarda a cor original, e voltar pra Normal devolve tudo como era."));
+    connect(cvdCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [cvdCombo](int idx) {
+        ColorVision::setMode(ColorVision::Mode(cvdCombo->itemData(idx).toInt()));
+    });
+
     // Idioma do app: antes só dava pra trocar no menu principal. Aqui não
     // reinicia sozinho (pode ter texto sem salvar): vale na próxima abertura.
     auto* appLangCombo = new QComboBox(this);
@@ -749,6 +775,58 @@ SettingsPanel::SettingsPanel(QWidget* parent)
         }
     });
 
+    // Letra capitular (ver DropCap): a primeira letra do capítulo, grande. Só desenho.
+    auto* dropCapCheck = new ToggleSwitch(this);
+    dropCapCheck->setChecked(DropCap::enabled());
+    const QString dropCapHint = tr("A primeira letra do primeiro parágrafo de cada capítulo sai grande e sobe acima "
+                                   "da linha, como em abertura de livro. Parágrafo que começa com travessão fica sem. "
+                                   "Só muda o desenho na tela; o arquivo e a exportação não mudam.");
+    addRow(Writing, tr("Letra capitular"), tr("A primeira letra do capítulo, grande."), dropCapCheck, dropCapHint);
+    connect(dropCapCheck, &ToggleSwitch::toggled, this, [](bool on) { DropCap::setEnabled(on); });
+    QList<QWidget*> dropCapRows;
+    auto* dcSize = new QComboBox(this);
+    dcSize->addItem(tr("2 linhas"), 2);
+    dcSize->addItem(tr("3 linhas"), 3);
+    dcSize->setCurrentIndex(DropCap::lines() == 2 ? 0 : 1);
+    connect(dcSize, qOverload<int>(&QComboBox::currentIndexChanged), this, [dcSize](int i) {
+        DropCap::setLines(dcSize->itemData(i).toInt());
+    });
+    dropCapRows << addRow(Writing, tr("Tamanho da capitular"), QString(), new Segmented(dcSize, this), dropCapHint, true);
+    // A fonte da letra sai do mesmo seletor da barra de cima: qualquer uma vale.
+    auto* dcFont = new QPushButton(this);
+    dcFont->setObjectName(QStringLiteral("dropCapFontButton"));
+    dcFont->setCursor(Qt::PointingHandCursor);
+    dcFont->setFixedWidth(kControlWidth);
+    const auto showDropCapFamily = [dcFont]() {
+        const QString fam = DropCap::family();
+        dcFont->setText(fam);
+        // O nome escrito na própria fonte, pra ver a letra sem abrir o editor.
+        dcFont->setStyleSheet(QStringLiteral("QPushButton#dropCapFontButton { font-family: \"%1\"; font-size: 15px; }")
+                                  .arg(fam));
+    };
+    showDropCapFamily();
+    auto* dcPicker = new FontPickerPopup(this);
+    connect(dcPicker, &FontPickerPopup::fontSelected, this, [showDropCapFamily](const QString& fam) {
+        DropCap::setFamily(fam);
+        showDropCapFamily();
+    });
+    connect(dcFont, &QPushButton::clicked, this, [dcFont, dcPicker]() {
+        static const QRegularExpression opticalSize(QStringLiteral("\\d+pt"));
+        QStringList families;
+        for (const QString& f : QFontDatabase::families())
+            if (!opticalSize.match(f).hasMatch() && f != DropCap::spacerFamily()) families << f;
+        families.removeDuplicates();
+        families.sort(Qt::CaseInsensitive);
+        dcPicker->setFontFamilies(families, DropCap::family());
+        dcPicker->showNear(QRect(dcFont->mapToGlobal(QPoint(0, 0)), dcFont->size()));
+    });
+    dropCapRows << addRow(Writing, tr("Fonte da capitular"), tr("Qualquer fonte do Qenna ou do seu computador."),
+                          dcFont, dropCapHint, true);
+    for (QWidget* r : dropCapRows) r->setEnabled(DropCap::enabled());
+    connect(dropCapCheck, &QCheckBox::toggled, this, [dropCapRows](bool on) {
+        for (QWidget* r : dropCapRows) r->setEnabled(on);
+    });
+
     auto* caretCheck = new ToggleSwitch(this);
     caretCheck->setChecked(SmoothCaret::enabledSetting());
     const QString caretHint = tr("Enquanto você digita, o cursor desliza até a próxima letra em vez de pular, "
@@ -822,7 +900,7 @@ SettingsPanel::SettingsPanel(QWidget* parent)
               "Clique com o botão direito numa delas para ver sugestões "
               "ou adicionar ao dicionário do projeto."));
     m_langCombo->setFixedWidth(kControlWidth);
-    addRow(Spelling, tr("Idioma do dicionário"), tr("Qual dicionário o corretor usa."), m_langCombo);
+    addRow(Spelling, tr("Idioma do dicionário"), tr("Qual dicionário o corretor usa. No fim da lista dá pra baixar outros idiomas e variantes (quase 70)."), m_langCombo);
     auto* nameFixCheck = new ToggleSwitch(this);
     nameFixCheck->setChecked(NameAutocorrect::enabledSetting());
     addRow(Spelling, tr("Corrigir nomes automaticamente"), tr("\"Elizbeth\" vira \"Elizabeth\" enquanto você digita."), nameFixCheck,
@@ -854,6 +932,19 @@ SettingsPanel::SettingsPanel(QWidget* parent)
     connect(newAsCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [newAsCombo](int idx) {
         ElementCreateDialog::setNewCharacterAsSheet(newAsCombo->itemData(idx).toBool());
     });
+
+    for (const QString& type : {QStringLiteral("setting"), QStringLiteral("object")}) {
+        auto* combo = new QComboBox(this);
+        combo->addItem(tr("Ficha"), true);
+        combo->addItem(tr("Documento livre"), false);
+        combo->setCurrentIndex(ElementCreateDialog::newElementAsSheet(type) ? 0 : 1);
+        addRow(Writing, type == QStringLiteral("setting") ? tr("Novos cenários vêm como") : tr("Novos objetos vêm como"),
+               tr("Você também pode escolher ao criar a página."), new Segmented(combo, this),
+               tr("Ficha: campos e seções opcionais que você pode editar, acrescentar ou remover. Documento livre: uma página em branco."));
+        connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this, [combo, type](int idx) {
+            ElementCreateDialog::setNewElementAsSheet(type, combo->itemData(idx).toBool());
+        });
+    }
 
     m_detectionCheck = new ToggleSwitch(this);
     addRow(Characters, tr("Detectar personagens automaticamente"), tr("Marca quem aparece no capítulo e avisa no cabeçalho."), m_detectionCheck,
@@ -969,6 +1060,7 @@ SettingsPanel::SettingsPanel(QWidget* parent)
     }
     connect(m_aiApiKeyEdit, &QLineEdit::editingFinished, this, [this]() {
         QSettings().setValue(QStringLiteral("ai/apiKey"), m_aiApiKeyEdit->text().trimmed());
+        AiGate::instance()->refresh();   // sem chave, a assistente some da interface
     });
     connect(m_aiBaseUrlEdit, &QLineEdit::editingFinished, this, [this]() {
         QSettings().setValue(QStringLiteral("ai/baseUrl"), m_aiBaseUrlEdit->text().trimmed());
@@ -1289,7 +1381,7 @@ QWidget* SettingsPanel::addRow(int category, const QString& title, const QString
 void SettingsPanel::buildNav(QWidget* nav)
 {
     static const char* icons[CategoryCount] = {
-        ":/icons/theme-panel.svg", ":/icons/edit.svg", ":/icons/check.svg", ":/icons/elements/user.svg",
+        ":/icons/theme-panel.svg", ":/icons/accessibility.svg", ":/icons/edit.svg", ":/icons/check.svg", ":/icons/elements/user.svg",
         ":/icons/leftbar/timeline.svg", ":/icons/elements/star.svg", ":/icons/save-project.svg", ":/icons/settings.svg",
         ":/icons/bug.svg"
     };
@@ -1359,6 +1451,8 @@ void SettingsPanel::buildNav(QWidget* nav)
 
 void SettingsPanel::selectCategory(int category)
 {
+    // a seção da IA está escondida: quem a deixou aberta da última vez cai em Aparência
+    if (category == Assistant && AiGate::assistantHidden()) category = Appearance;
     m_category = category;
     QSettings().setValue(QStringLiteral("settings/lastCategory"), category);
     if (category == Bugs && m_bugView) m_bugView->activate();
@@ -1379,6 +1473,7 @@ void SettingsPanel::applyFilter()
     int anyHit = 0;
     for (Row& r : m_rows) {
         bool vis = !searching || r.haystack.contains(fq);
+        if (r.category == Assistant && AiGate::assistantHidden()) vis = false;
         if (r.widget == m_backupIntervalRow && !backupOn) vis = false;
         r.widget->setVisible(vis);
         r.title->setText(searching && vis ? highlighted(r.plainTitle, q) : r.plainTitle.toHtmlEscaped());
@@ -1388,13 +1483,15 @@ void SettingsPanel::applyFilter()
     }
     for (int c = 0; c < CategoryCount; ++c) {
         Section& s = m_sections[c];
-        s.widget->setVisible(searching ? hits[c] > 0 : c == m_category);
+        const bool hiddenCat = (c == Assistant && AiGate::assistantHidden());
+        s.widget->setVisible(!hiddenCat && (searching ? hits[c] > 0 : c == m_category));
         if (auto* info = s.widget->findChild<QPushButton*>(QStringLiteral("settingsInfoBtn")))
             info->setVisible(!searching);
         s.bigTitle->setVisible(!searching);
         s.subtitle->setVisible(!searching);
         s.smallTitle->setVisible(searching);
         if (m_navItems[c]) {
+            m_navItems[c]->setVisible(!hiddenCat);
             const QSignalBlocker block(m_navItems[c]);
             m_navItems[c]->setChecked(!searching && c == m_category);
             m_navItems[c]->setProperty("dim", searching && hits[c] == 0);
@@ -1556,7 +1653,8 @@ void SettingsPanel::setBackupRunButtonEnabled(bool enabled)
     if (m_backupRunBtn) m_backupRunBtn->setEnabled(enabled);
 }
 
-void SettingsPanel::setAvailableSpellLanguages(const QList<QPair<QString, QString>>& langs)
+void SettingsPanel::setAvailableSpellLanguages(const QList<QPair<QString, QString>>& langs,
+                                               const QList<QPair<QString, QString>>& downloadable)
 {
     m_blockSignals = true;
     const QString prev = spellLanguage();
@@ -1568,6 +1666,20 @@ void SettingsPanel::setAvailableSpellLanguages(const QList<QPair<QString, QStrin
                          SpellChecker::followAppValue());
     for (const auto& pair : langs) {
         m_langCombo->addItem(pair.second, pair.first);
+    }
+    if (!downloadable.isEmpty()) {
+        // Os do LibreOffice que ainda não estão no computador: escolher um baixa e já ativa
+        // (SpellChecker::setLanguage). O título do grupo não é escolhível.
+        m_langCombo->insertSeparator(m_langCombo->count());
+        m_langCombo->addItem(tr("Baixar outro idioma:"));
+        if (auto* model = qobject_cast<QStandardItemModel*>(m_langCombo->model()))
+            if (QStandardItem* head = model->item(m_langCombo->count() - 1))
+            {
+                head->setFlags(head->flags() & ~(Qt::ItemIsSelectable | Qt::ItemIsEnabled));
+                head->setData(QColor(Theme::accentDefault()), Qt::ForegroundRole);   // título do grupo, na cor do tema
+            }
+        for (const auto& pair : downloadable)
+            m_langCombo->addItem(tr("%1 · baixar").arg(pair.second), pair.first);
     }
     if (!prev.isEmpty()) {
         const int idx = m_langCombo->findData(prev);

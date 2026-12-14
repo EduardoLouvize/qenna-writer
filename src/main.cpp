@@ -2,6 +2,7 @@
 #include "PerfProbe.h"
 #include "carto/CartoGl.h"
 #include "AppPaths.h"
+#include "TrechoFont.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
@@ -34,6 +35,39 @@
 #include "QuickCover.h"
 #include "WindowChrome.h"
 #include "Theme.h"
+#include "Typist.h"
+#include "TypistOverlay.h"
+#include "SpellEditor.h"
+#include "ThemesPanel.h"
+#include "A11y.h"
+#include "StatsPanel.h"
+#include <QTextDocument>
+#include <QHelpEvent>
+#include <QToolTip>
+#include "SettingsPanel.h"
+#include <QAbstractItemView>
+#include <QComboBox>
+#include <memory>
+#include <functional>
+#include "SpellChecker.h"
+#include "LousaScene.h"
+#include <QMouseEvent>
+#include <QToolButton>
+#include "LousaView.h"
+#include "LousaTypes.h"
+#include "MapPinsStore.h"
+#include "MapView.h"
+#include <QAccessible>
+#include <QFile>
+#include <QTextStream>
+#include <QKeyEvent>
+#include "ManuscriptPanel.h"
+#include "ColorVision.h"
+#include "DocCache.h"
+#include <QPushButton>
+#include "EditorHost.h"
+#include "ProjectModel.h"
+#include <QTextBlock>
 
 namespace {
 
@@ -336,6 +370,7 @@ QStringList registerCustomFonts()
             for (const QString &family : QFontDatabase::applicationFontFamilies(id)) {
                 if (kOpticalSizeRe.match(family).hasMatch()) continue;
                 families.insert(family);
+                TrechoFont::appFontFiles()[family.toLower()].append(path);
             }
         }
     }
@@ -451,6 +486,563 @@ void grabTopLevels(const QString &dir, const QString &tag)
     }
 }
 
+// QENNA_SMOKE_TYPIST=1: aplica o Penina Typist, datilografa um texto e
+// fotografa a máquina batendo, parada, abaixada, sem as letras tortinhas e
+// com outro Personalizar.
+SpellEditor *smokeEditor()
+{
+    SpellEditor *best = nullptr;
+    for (QWidget *top : QApplication::topLevelWidgets())
+        for (SpellEditor *e : top->findChildren<SpellEditor *>())
+            if (e->isVisible() && (!best || e->width() > best->width())) best = e;
+    return best;
+}
+
+void smokeType(const QString &text, int i, std::function<void(int)> onChar, std::function<void()> done)
+{
+    if (i >= text.size()) { done(); return; }
+    SpellEditor *e = smokeEditor();
+    if (!e) { qInfo("smoke: editor NAO achado"); done(); return; }
+    const QChar ch = text.at(i);
+    const bool enter = ch == QChar(0x0A);
+    const int key = enter ? int(Qt::Key_Return) : ch == QLatin1Char(' ') ? int(Qt::Key_Space)
+                  : ch.toUpper().unicode() < 128 ? int(ch.toUpper().unicode()) : int(Qt::Key_unknown);
+    const QString tx = enter ? QString(QChar(0x0D)) : QString(ch);
+    QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier, tx);
+    QApplication::sendEvent(e, &press);
+    if (onChar) onChar(i);
+    QTimer::singleShot(25, qApp, [=]() {
+        if (SpellEditor *e2 = smokeEditor()) {
+            QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier, tx);
+            QApplication::sendEvent(e2, &release);
+        }
+        QTimer::singleShot(30, qApp, [=]() { smokeType(text, i + 1, onChar, done); });
+    });
+}
+
+void runTypistSmoke(const QString &dir)
+{
+    // QENNA_SMOKE_TYPIST_MODE=head|machine: quem anda nas fotos 3 a 7
+    const QString mode = qEnvironmentVariable("QENNA_SMOKE_TYPIST_MODE");
+    if (!mode.isEmpty()) {
+        Typist::Look l = Typist::look();
+        l.mode = mode;
+        Typist::setLook(l);
+    }
+    Theme::Manager::instance()->setCurrent(Typist::kThemeId);
+    QTimer::singleShot(2500, qApp, [dir]() {
+        grabTopLevels(dir, QStringLiteral("3-typist-vazio"));
+        if (SpellEditor *e = smokeEditor()) e->setFocus();
+        const QString nl(QChar(0x0A));
+        const QString text = QStringLiteral("Era uma vez uma máquina de escrever que chegou aos cem downloads.") + nl
+            + QStringLiteral("Ela batia cada letra com vontade, e a campainha tocava no fim da linha "
+                             "como se dissesse: mais uma.") + nl + QStringLiteral("E o carro voltava.");
+        smokeType(text, 0, [dir](int i) {
+            if (i == 40) QTimer::singleShot(30, qApp, [dir]() { grabTopLevels(dir, QStringLiteral("4-batendo")); });
+        }, [dir]() {
+            QTimer::singleShot(600, qApp, [dir]() {
+                grabTopLevels(dir, QStringLiteral("5-escrito"));
+                QTimer::singleShot(4200, qApp, [dir]() {
+                    grabTopLevels(dir, QStringLiteral("6-abaixada"));
+                    Typist::Look l = Typist::look();
+                    l.jitter = false;
+                    Typist::setLook(l);
+                    QTimer::singleShot(1500, qApp, [dir]() {
+                        grabTopLevels(dir, QStringLiteral("7-retinho"));
+                        Typist::Look l2 = Typist::look();
+                        l2.jitter = true;
+                        l2.machine = QStringLiteral("#409492");
+                        l2.desk = QStringLiteral("oak");
+                        l2.window = QStringLiteral("night");
+                        l2.wall = QStringLiteral("brick");
+                        l2.paper = QStringLiteral("#fbfaf6");
+                        l2.mode = QStringLiteral("machine");
+                        Typist::setLook(l2);
+                        QTimer::singleShot(1500, qApp, [dir]() {
+                            smokeType(QStringLiteral(" Outra cor."), 0, nullptr, [dir]() {
+                                QTimer::singleShot(600, qApp, [dir]() {
+                                    grabTopLevels(dir, QStringLiteral("8-variante"));
+                                    // a ficha toma o lugar da folha: a máquina sai e volta
+                                    TypistOverlay *ov = nullptr;
+                                    for (QWidget *w : QApplication::topLevelWidgets())
+                                        if (!ov) ov = w->findChild<TypistOverlay *>();
+                                    if (ov) {
+                                        ov->setSuspended(true);
+                                        QApplication::processEvents();
+                                        grabTopLevels(dir, QStringLiteral("8b-suspensa"));
+                                        ov->setSuspended(false);
+                                        QApplication::processEvents();
+                                        grabTopLevels(dir, QStringLiteral("8c-voltou"));
+                                    }
+                                    // o Personalizar no painel de Temas
+                                    QWidget *mw = nullptr;
+                                    for (QWidget *w : QApplication::topLevelWidgets())
+                                        if (w->isVisible() && w->inherits("MainWindow")) mw = w;
+                                    auto *tp = new ThemesPanel(mw);
+                                    tp->resize(1500, 960);
+                                    tp->show();
+                                    QTimer::singleShot(2500, qApp, [dir, tp]() {
+                                        tp->grab().save(dir + QStringLiteral("/9-painel.png"));
+                                        tp->close();
+                                        Typist::resetLook();
+                                        qInfo("smoke: fim");
+                                        QTimer::singleShot(500, qApp, []() { qApp->quit(); });
+                                    });
+                                });
+                            });
+                        });
+                    });
+                });
+            });
+        });
+    });
+}
+
+// QENNA_SMOKE_A11Y=1 (issue #4): anda de teclado pela escolha de tema inicial e pela grade do painel de
+// Temas, como faria quem usa leitor de tela, e escreve no a11y.txt o que o leitor anunciaria.
+static void a11yLog(const QString &dir, const QString &line)
+{
+    QFile f(dir + QStringLiteral("/a11y.txt"));
+    if (f.open(QIODevice::Append | QIODevice::Text)) QTextStream(&f) << line << Qt::endl;
+}
+static void a11yDescribe(const QString &dir, const QString &tag, QWidget *w)
+{
+    QAccessibleInterface *ai = w ? QAccessible::queryAccessibleInterface(w) : nullptr;
+    if (!ai) { a11yLog(dir, tag + QStringLiteral(": sem interface")); return; }
+    a11yLog(dir, QStringLiteral("%1: \"%2\" (%3 itens)").arg(tag, ai->text(QAccessible::Name)).arg(ai->childCount()));
+    for (int i = 0; i < qMin(ai->childCount(), 12); ++i) {
+        QAccessibleInterface *c = ai->child(i);
+        if (!c) continue;
+        const auto st = c->state();
+        a11yLog(dir, QStringLiteral("   [%1] role=%2 \"%3\" — %4%5%6").arg(i).arg(int(c->role()))
+                         .arg(c->text(QAccessible::Name), c->text(QAccessible::Description),
+                              st.focused ? QStringLiteral(" [FOCO]") : QString(),
+                              st.selected ? QStringLiteral(" [ESCOLHIDO]") : QString()));
+    }
+    if (QAccessibleInterface *f = ai->focusChild())
+        a11yLog(dir, QStringLiteral("   foco anunciado: \"%1\"").arg(f->text(QAccessible::Name)));
+}
+static void a11yKey(QWidget *w, int key)
+{
+    QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+    QCoreApplication::sendEvent(w, &press);
+}
+static void runA11ySmoke(const QString &dir)
+{
+    QWidget *welcome = nullptr;
+    for (QWidget *top : QApplication::topLevelWidgets())
+        for (QWidget *w : top->findChildren<QWidget *>())
+            if (w->inherits("ThemeWelcome") && w->isVisible()) welcome = w;
+    if (welcome) {
+        welcome->setFocus();
+        a11yDescribe(dir, QStringLiteral("Escolha inicial, aberta"), welcome);
+        a11yKey(welcome, Qt::Key_Right); a11yKey(welcome, Qt::Key_Right); a11yKey(welcome, Qt::Key_Right);
+        QApplication::processEvents();
+        a11yDescribe(dir, QStringLiteral("Escolha inicial, 3 setas"), welcome);
+        grabTopLevels(dir, QStringLiteral("a11y-1-escolha"));
+        a11yKey(welcome, Qt::Key_Return);
+    } else {
+        a11yLog(dir, QStringLiteral("Escolha inicial: NAO apareceu"));
+    }
+    QTimer::singleShot(2500, qApp, [dir]() {
+        QWidget *mw = nullptr;
+        for (QWidget *w : QApplication::topLevelWidgets())
+            if (w->isVisible() && w->inherits("MainWindow")) mw = w;
+        auto *tp = new ThemesPanel(mw);
+        tp->resize(1500, 960);
+        tp->show();
+        QTimer::singleShot(2000, qApp, [dir, tp]() {
+            QWidget *grid = nullptr;
+            for (QWidget *w : tp->findChildren<QWidget *>()) if (dynamic_cast<A11yItemSource *>(w)) grid = w;
+            if (!grid) { a11yLog(dir, QStringLiteral("Grade: NAO achada")); qApp->quit(); return; }
+            grid->setFocus();
+            QApplication::processEvents();
+            a11yDescribe(dir, QStringLiteral("Grade, com foco"), grid);
+            a11yKey(grid, Qt::Key_Right); a11yKey(grid, Qt::Key_Down);
+            QApplication::processEvents();
+            a11yDescribe(dir, QStringLiteral("Grade, direita + baixo"), grid);
+            tp->grab().save(dir + QStringLiteral("/a11y-2-grade.png"));
+            tp->close();
+            // Lousa: três cartões, Tab duas vezes
+            auto *scene = new LousaScene(qApp);
+            auto *lv = new LousaView(scene);
+            lv->resize(900, 600);
+            CanvasCard n1; n1.id = QStringLiteral("a"); n1.type = QStringLiteral("note"); n1.x = 40; n1.y = 40; n1.content = QStringLiteral("Klara descobre o envelope");
+            CanvasCard n2; n2.id = QStringLiteral("b"); n2.type = QStringLiteral("chapter"); n2.x = 300; n2.y = 50; n2.title = QStringLiteral("Capítulo 3");
+            CanvasCard n3; n3.id = QStringLiteral("c"); n3.type = QStringLiteral("image"); n3.x = 60; n3.y = 320; n3.description = QStringLiteral("A rua do Alto Leste");
+            scene->addCard(n1); scene->addCard(n2); scene->addCard(n3);
+            CanvasConnection l1; l1.id = QStringLiteral("l1"); l1.fromId = QStringLiteral("a"); l1.toId = QStringLiteral("b"); l1.label = QStringLiteral("abre");
+            CanvasConnection l2; l2.id = QStringLiteral("l2"); l2.fromId = QStringLiteral("c"); l2.toId = QStringLiteral("a"); l2.arrow = false;
+            scene->addConnection(l1); scene->addConnection(l2);
+            lv->show(); lv->setFocus();
+            QApplication::processEvents();
+            a11yKey(lv, Qt::Key_Tab); a11yKey(lv, Qt::Key_Tab);
+            QApplication::processEvents();
+            a11yDescribe(dir, QStringLiteral("Lousa, Tab duas vezes"), lv);
+            lv->grab().save(dir + QStringLiteral("/a11y-3-lousa.png"));
+            lv->close();
+            // Mapa: dois pins, Tab uma vez
+            auto *store = new MapPinsStore(qApp);
+            MapPinsStore::Pin p1; p1.label = QStringLiteral("São Paulo"); p1.lon = -46.63; p1.lat = -23.55; p1.note = QStringLiteral("Onde tudo começa");
+            MapPinsStore::Pin p2; p2.label = QStringLiteral("Lisboa"); p2.lon = -9.14; p2.lat = 38.72;
+            store->addPin(p1); store->addPin(p2);
+            auto *mv = new MapView;
+            mv->setPinsStore(store);
+            mv->resize(900, 500);
+            mv->show(); mv->setFocus();
+            QApplication::processEvents();
+            a11yKey(mv, Qt::Key_Tab);
+            QApplication::processEvents();
+            a11yDescribe(dir, QStringLiteral("Mapa, Tab uma vez"), mv);
+            QTimer::singleShot(1500, qApp, [dir, mv]() {
+                mv->grab().save(dir + QStringLiteral("/a11y-4-mapa.png"));
+                mv->close();
+                // Contorno do foco: um botão da barra recebe o foco pelo Tab
+                QWidget *mw = nullptr;
+                for (QWidget *w : QApplication::topLevelWidgets())
+                    if (w->isVisible() && w->inherits("MainWindow")) mw = w;
+                QToolButton *btn = nullptr;
+                if (mw) for (QToolButton *b : mw->findChildren<QToolButton *>())
+                    if (!btn && b->isVisible() && b->window() == mw
+                        && b->focusPolicy() != Qt::NoFocus && !b->toolTip().isEmpty() && b->mapTo(mw, QPoint(0, 0)).y() < 60) btn = b;
+                if (btn) {
+                    mw->activateWindow();
+                    // o contorno só acende depois de um Tab de tecla de verdade
+                    QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+                    QCoreApplication::sendEvent(btn, &tab);
+                    btn->setFocus(Qt::TabFocusReason);
+                    QApplication::processEvents(); QApplication::processEvents();
+                    QWidget *ring = mw->findChild<QWidget *>(QStringLiteral("qennaFocusRing"));
+                    const QRect bg(btn->mapTo(mw, QPoint(0, 0)), btn->size());
+                    a11yLog(dir, QStringLiteral("Contorno, Tab em \"%1\" %2,%3 %4x%5: %6").arg(btn->toolTip()).arg(bg.x()).arg(bg.y()).arg(bg.width()).arg(bg.height())
+                                     .arg(ring && ring->isVisible() ? QStringLiteral("VISIVEL em %1,%2 %3x%4").arg(ring->x()).arg(ring->y()).arg(ring->width()).arg(ring->height())
+                                                                    : QStringLiteral("NAO apareceu")));
+                    mw->grab().save(dir + QStringLiteral("/a11y-5-contorno.png"));
+                    QMouseEvent press(QEvent::MouseButtonPress, QPointF(5, 5), QPointF(5, 5), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(mw, &press);
+                    QApplication::processEvents();
+                    a11yLog(dir, QStringLiteral("Contorno, depois de um clique: %1").arg(ring && ring->isVisible() ? QStringLiteral("CONTINUA") : QStringLiteral("sumiu")));
+                } else {
+                    a11yLog(dir, QStringLiteral("Contorno: botao NAO achado"));
+                }
+                qInfo("smoke: fim");
+                QTimer::singleShot(500, qApp, []() { qApp->quit(); });
+            });
+        });
+    });
+}
+
+// Dica longa em texto puro: o Qt não quebra linha nela, e a dica atravessava a tela inteira
+// ("Corrigir nomes automaticamente" nas Configurações, 09/12/2026). Na hora de mostrar, a dica
+// longa vai como texto formatado, que o Qt quebra numa largura de leitura. A propriedade toolTip
+// do widget não muda (o leitor de tela continua lendo o texto limpo).
+class LongToolTipWrapper : public QObject
+{
+public:
+    using QObject::QObject;
+    bool eventFilter(QObject *obj, QEvent *ev) override
+    {
+        if (ev->type() != QEvent::ToolTip || !obj->isWidgetType()) return false;
+        auto *w = static_cast<QWidget *>(obj);
+        const QString tip = w->toolTip();
+        if (tip.size() < 70 || Qt::mightBeRichText(tip)) return false;
+        const QString html = QStringLiteral("<p style='white-space:pre-wrap'>%1</p>").arg(tip.toHtmlEscaped());
+        QToolTip::showText(static_cast<QHelpEvent *>(ev)->globalPos(), html, w);
+        return true;
+    }
+};
+
+// QENNA_SMOKE_SPELL=<arquivo>: baixa alguns dicionários (inclusive os convertidos de ISO-8859) e
+// confere palavra certa e errada em cada um. Escreve o resultado no arquivo e fecha o app.
+void runSpellSmoke(const QString &outPath)
+{
+    struct Case { QString code; QStringList good; QStringList bad; };
+    auto cases = std::make_shared<QList<Case>>(QList<Case>{
+        { QStringLiteral("de_DE"), { QStringLiteral("Straße"), QStringLiteral("Häuser"), QStringLiteral("schön"), QStringLiteral("Mädchen") }, { QStringLiteral("Strasee"), QStringLiteral("Hausser") } },
+        { QStringLiteral("pl_PL"), { QStringLiteral("źdźbło"), QStringLiteral("żółć"), QStringLiteral("książka"), QStringLiteral("Łódź") }, { QStringLiteral("ksiazkaa") } },
+        { QStringLiteral("el_GR"), { QStringLiteral("καλημέρα"), QStringLiteral("θάλασσα"), QStringLiteral("Αθήνα") }, { QStringLiteral("καλημρεα") } },
+        { QStringLiteral("et_EE"), { QStringLiteral("tänan"), QStringLiteral("šokolaad"), QStringLiteral("õhtu") }, { QStringLiteral("tanaann") } },
+        { QStringLiteral("pt_PT"), { QStringLiteral("facto"), QStringLiteral("acção"), QStringLiteral("coração") }, { QStringLiteral("coraçaoo") } },
+        { QStringLiteral("ru_RU"), { QStringLiteral("привет"), QStringLiteral("книга") }, { QStringLiteral("привэт") } },
+    });
+    auto *sc = new SpellChecker(qApp);
+    auto log = std::make_shared<QString>();
+    auto idx = std::make_shared<int>(0);
+    auto next = std::make_shared<std::function<void()>>();
+    *next = [=]() {
+        if (*idx >= cases->size()) {
+            QFile f(outPath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Text)) f.write(log->toUtf8());
+            qInfo("smoke: spell fim");
+            QTimer::singleShot(200, qApp, &QCoreApplication::quit);
+            return;
+        }
+        const Case c = cases->at(*idx);
+        sc->setLanguage(c.code);
+        if (sc->isEnabled()) {
+            *log += c.code + QStringLiteral(" (já instalado)\n");
+        }
+    };
+    QObject::connect(sc, &SpellChecker::dictionaryDownloadFinished, qApp, [=](const QString &code, bool ok, const QString &err) {
+        const Case c = cases->at(*idx);
+        *log += QStringLiteral("%1 baixado=%2 %3 ligado=%4 rótulo=%5\n").arg(code, ok ? QStringLiteral("sim") : QStringLiteral("NAO"), err,
+                 sc->isEnabled() ? QStringLiteral("sim") : QStringLiteral("NAO"), SpellChecker::labelForLanguage(code));
+        for (const QString &w : c.good) *log += QStringLiteral("  certa  %1: %2\n").arg(w, sc->isCorrect(w) ? QStringLiteral("ok") : QStringLiteral("FALHOU"));
+        for (const QString &w : c.bad) *log += QStringLiteral("  errada %1: %2 (sugere %3)\n").arg(w, !sc->isCorrect(w) ? QStringLiteral("ok") : QStringLiteral("FALHOU"), sc->suggest(w).mid(0, 3).join(QStringLiteral(", ")));
+        ++*idx;
+        (*next)();
+    });
+    QTimer::singleShot(1500, qApp, [=]() { (*next)(); });
+}
+
+// QENNA_SMOKE_SPELLUI=<pasta>: abre as Configurações e fotografa a lista de idiomas do corretor aberta.
+void runSpellUiSmoke(const QString &dir)
+{
+    QTimer::singleShot(6000, qApp, [dir]() {
+        auto *panel = new SettingsPanel(nullptr);
+        panel->setAvailableSpellLanguages(SpellChecker::availableLanguages(), SpellChecker::downloadableLanguages());
+        panel->show();
+        QTimer::singleShot(1500, qApp, [dir]() {
+            QComboBox *combo = nullptr;
+            for (QWidget *w : QApplication::topLevelWidgets())
+                if (w->inherits("SettingsPanel"))
+                    for (QComboBox *c : w->findChildren<QComboBox *>())
+                        if (c->findText(QStringLiteral("Baixar outro idioma:")) >= 0) combo = c;
+            qInfo("smoke: combo %s itens=%d", combo ? "achado" : "NAO achado", combo ? combo->count() : 0);
+            if (!combo) { qApp->quit(); return; }
+            combo->setEnabled(true);
+            combo->showPopup();
+            QTimer::singleShot(800, qApp, [dir, combo]() {
+                QDir().mkpath(dir);
+                QWidget *pop = combo->view()->window();
+                combo->view()->scrollTo(combo->model()->index(combo->findText(QStringLiteral("Baixar outro idioma:")), 0), QAbstractItemView::PositionAtTop);
+                QTimer::singleShot(300, qApp, [dir, pop]() {
+                    pop->grab().save(dir + QStringLiteral("/combo.png"));
+                    qInfo("smoke: fim");
+                    qApp->quit();
+                });
+            });
+        });
+    });
+}
+
+// QENNA_SMOKE_STATS=<pasta>: com um projeto que abre sozinho (autoOpenProject no perfil de teste),
+// abre o painel de Estatísticas e fotografa.
+void runStatsSmoke(const QString &dir)
+{
+    QTimer::singleShot(9000, qApp, [dir]() {
+        StatsPanel *sp = nullptr;
+        for (QWidget *w : QApplication::topLevelWidgets())
+            if (!sp) sp = w->findChild<StatsPanel *>();
+        qInfo("smoke: stats %s", sp ? "achado" : "NAO achado");
+        if (sp) sp->openPanel();
+        QTimer::singleShot(3000, qApp, [dir, sp]() {
+            QDir().mkpath(dir);
+            if (sp) sp->grab().save(dir + QStringLiteral("/stats.png"));
+            grabTopLevels(dir, QStringLiteral("stats-win"));
+            qInfo("smoke: fim");
+        });
+    });
+}
+
+// QENNA_SMOKE_SCENEBTN=<pasta>: com um projeto que abre sozinho, abre um capítulo com
+// cenas, corta cenas pelo botão "Nova cena" em quatro pontos (meio, fim e começo de
+// parágrafo, linha vazia), confere se os dados das cenas seguem o texto e fotografa
+// a gaveta de manuscrito em todos os estilos.
+void runSceneBtnSmoke(const QString &dir)
+{
+    QTimer::singleShot(9000, qApp, [dir]() {
+        QDir().mkpath(dir);
+        auto log = std::make_shared<QStringList>();
+        auto flush = [dir, log]() {
+            QFile f(dir + QStringLiteral("/scene.txt"));
+            if (f.open(QIODevice::WriteOnly | QIODevice::Text)) { QTextStream ts(&f); ts << log->join(QLatin1Char('\n')); }
+        };
+        ManuscriptPanel *panel = nullptr; EditorHost *host = nullptr; ProjectModel *model = nullptr;
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (!panel) panel = w->findChild<ManuscriptPanel *>();
+            if (!host) host = w->findChild<EditorHost *>();
+            if (!model) model = w->findChild<ProjectModel *>();
+        }
+        if (!panel || !host || !model) { *log << QStringLiteral("faltou peça"); flush(); qInfo("smoke: fim"); return; }
+        model->setShowScenePopupOnHr(false);
+        QString chId, msId;
+        for (const Chapter &c : model->chapters())
+            if (c.scenes.size() >= 2) { chId = c.id; msId = c.manuscriptId; break; }
+        if (chId.isEmpty()) { *log << QStringLiteral("nenhum capítulo com cenas"); flush(); qInfo("smoke: fim"); return; }
+        for (int i = 0; i < model->findChapter(chId)->scenes.size(); ++i)
+            model->updateSceneTitle(chId, i, QStringLiteral("S%1").arg(i));
+        QMetaObject::invokeMethod(panel, "chapterActivated", Q_ARG(QString, msId), Q_ARG(QString, chId));
+
+        auto dump = [log, model, host, chId](const QString &tag) {
+            const Chapter *c = model->findChapter(chId);
+            QStringList t;
+            if (c) for (const Scene &sc : c->scenes) t << sc.title;
+            int hrs = 0, empties = 0;
+            QTextDocument *d = host->editor()->document();
+            for (QTextBlock b = d->begin(); b.isValid(); b = b.next()) {
+                if (b.blockFormat().hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth)) ++hrs;
+                else if (b.text().trimmed().isEmpty()) ++empties;
+            }
+            const QTextBlock cb = host->editor()->textCursor().block();
+            *log << QStringLiteral("[%1] cenas=%2 (%3) | quebras=%4 vazios=%5 | cursor no bloco %6: \"%7\" | antes: %8")
+                .arg(tag).arg(t.size()).arg(t.join(QStringLiteral(", "))).arg(hrs).arg(empties)
+                .arg(cb.blockNumber()).arg(cb.text().left(30))
+                .arg(cb.previous().blockFormat().hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth)
+                     ? QStringLiteral("QUEBRA") : QStringLiteral("\"") + cb.previous().text().left(30) + QStringLiteral("\""));
+        };
+        // põe o cursor no n-ésimo parágrafo com texto (contado do começo), na posição pedida
+        auto place = [host](int nth, int where /*0 começo, 1 meio, 2 fim, 3 linha vazia nova*/) {
+            QTextEdit *ed = host->editor();
+            int seen = 0;
+            for (QTextBlock b = ed->document()->begin(); b.isValid(); b = b.next()) {
+                if (b.text().trimmed().size() < 20) continue;
+                if (seen++ < nth) continue;
+                QTextCursor c(b);
+                if (where == 1) c.setPosition(b.position() + b.length() / 2);
+                else if (where >= 2) c.movePosition(QTextCursor::EndOfBlock);
+                if (where == 3) c.insertBlock();
+                ed->setTextCursor(c);
+                return true;
+            }
+            return false;
+        };
+        QTimer::singleShot(2500, qApp, [=]() {
+            dump(QStringLiteral("antes"));
+            const char *names[] = { "meio", "fim", "comeco", "vazio" };
+            const int where[] = { 1, 2, 0, 3 };
+            for (int k = 0; k < 4; ++k) {
+                place(1 + k * 2, where[k]);
+                QMetaObject::invokeMethod(panel, "newSceneRequested");
+                QCoreApplication::processEvents();
+                dump(QString::fromLatin1(names[k]));
+            }
+            host->editor()->undo();
+            QTimer::singleShot(4000, qApp, [=]() {
+                dump(QStringLiteral("depois de 1 Ctrl+Z"));
+                // Backspace logo depois da quebra que abre a cena "S2": a S2 some, a S3 fica
+                const Chapter *c = model->findChapter(chId);
+                int target = -1;
+                if (c) for (int i = 1; i < c->scenes.size(); ++i) if (c->scenes.at(i).title == QStringLiteral("S2")) target = i;
+                int j = 0;
+                for (QTextBlock b = host->editor()->document()->begin(); b.isValid() && target > 0; b = b.next()) {
+                    if (!b.blockFormat().hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth)) continue;
+                    if (++j == target) {
+                        host->editor()->setTextCursor(QTextCursor(b.next()));
+                        host->editor()->setFocus();
+                        QKeyEvent kp(QEvent::KeyPress, Qt::Key_Backspace, Qt::NoModifier);
+                        QApplication::sendEvent(host->editor(), &kp);
+                        break;
+                    }
+                }
+            });
+            QTimer::singleShot(8500, qApp, [=]() {
+                dump(QStringLiteral("depois do Backspace na quebra da S2"));
+                // fora de capítulo: o botão só avisa
+                host->disable();
+                QMetaObject::invokeMethod(panel, "newSceneRequested");
+                *log << QStringLiteral("sem capítulo aberto: ok (aviso)");
+                flush();
+                QMetaObject::invokeMethod(panel, "chapterActivated", Q_ARG(QString, msId), Q_ARG(QString, chId));
+                panel->open();
+                auto idx = std::make_shared<int>(0);
+                auto *timer = new QTimer(qApp);
+                timer->setInterval(900);
+                QObject::connect(timer, &QTimer::timeout, qApp, [=]() {
+                    if (*idx > 0) panel->grab().save(dir + QStringLiteral("/style-%1.png").arg(*idx - 1, 2, 10, QLatin1Char('0')));
+                    if (*idx > 31) { timer->stop(); qInfo("smoke: fim"); return; }
+                    panel->setStyleIndex(*idx);
+                    ++*idx;
+                });
+                timer->start();
+            });
+        });
+    });
+}
+
+// QENNA_SMOKE_CVD=<pasta>: Visão de cores. Confere as cores de sentido em cada modo e que
+// um grifo da paleta aparece trocado na tela mas é salvo com a cor original.
+void runCvdSmoke(const QString &dir)
+{
+    QTimer::singleShot(9000, qApp, [dir]() {
+        QDir().mkpath(dir);
+        QStringList log;
+        ManuscriptPanel *panel = nullptr; EditorHost *host = nullptr; ProjectModel *model = nullptr; DocCache *cache = nullptr;
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (!panel) panel = w->findChild<ManuscriptPanel *>();
+            if (!host) host = w->findChild<EditorHost *>();
+            if (!model) model = w->findChild<ProjectModel *>();
+            if (!cache) cache = w->findChild<DocCache *>();
+        }
+        const char *names[] = { "normal", "protan", "deutan", "tritan" };
+        for (int m = 0; m < 4; ++m) {
+            ColorVision::setMode(ColorVision::Mode(m));
+            log << QStringLiteral("%1: sucesso %2 perigo %3 aviso %4 info %5 | soft %6")
+                .arg(QLatin1String(names[m]), Theme::accentSuccess(), Theme::accentDanger(), Theme::accentWarning(),
+                     Theme::accentInfo(), Theme::accentSuccessSoft());
+        }
+        ColorVision::setMode(ColorVision::Normal);
+        if (!panel || !host || !model || !cache || model->chapters().isEmpty()) {
+            log << QStringLiteral("faltou peça");
+        } else {
+            const Chapter &c = model->chapters().first();
+            QMetaObject::invokeMethod(panel, "chapterActivated", Q_ARG(QString, c.manuscriptId), Q_ARG(QString, c.id));
+            QCoreApplication::processEvents();
+            QTextEdit *ed = host->editor();
+            auto bgAt = [ed](int pos) {
+                QTextCursor k(ed->document()); k.setPosition(pos + 1);
+                return k.charFormat().background().style() == Qt::NoBrush ? QStringLiteral("-") : k.charFormat().background().color().name();
+            };
+            auto stored = [host, cache]() {
+                host->syncEditorToCache();
+                const QString h = cache->get(host->activeKey());
+                QStringList found;
+                for (const char *x : { "#a5d6a7", "#f0f075", "#88f288", "#9ef075" }) if (h.contains(QLatin1String(x))) found << QLatin1String(x);
+                return found.join(QLatin1Char(','));
+            };
+            // grifo verde da paleta (sem comentário: mora no texto) no começo do capítulo
+            QTextCursor k(ed->document());
+            k.movePosition(QTextCursor::Start);
+            k.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor, 12);
+            QTextCharFormat f; f.setBackground(QColor(QStringLiteral("#a5d6a7")));
+            k.mergeCharFormat(f);
+            const int pos = 0;
+            log << QStringLiteral("normal  : tela %1 | salvo %2").arg(bgAt(pos), stored());
+            ColorVision::setMode(ColorVision::Deutan);
+            log << QStringLiteral("deutan  : tela %1 | salvo %2").arg(bgAt(pos), stored());
+            ColorVision::setMode(ColorVision::Protan);
+            log << QStringLiteral("protan  : tela %1 | salvo %2").arg(bgAt(pos), stored());
+            // reabrir o capítulo com o modo ligado
+            host->disable();
+            QMetaObject::invokeMethod(panel, "chapterActivated", Q_ARG(QString, c.manuscriptId), Q_ARG(QString, c.id));
+            QCoreApplication::processEvents();
+            log << QStringLiteral("reaberto: tela %1 | salvo %2").arg(bgAt(pos), stored());
+            ColorVision::setMode(ColorVision::Normal);
+            log << QStringLiteral("normal  : tela %1 | salvo %2").arg(bgAt(pos), stored());
+            ed->undo();
+            log << QStringLiteral("Ctrl+Z  : tela %1 | salvo %2").arg(bgAt(pos), stored());
+        }
+        ColorVision::setMode(ColorVision::Deutan);
+        // foto da seção Acessibilidade das Configurações (escolhida pelo trilho)
+        for (QWidget *w : QApplication::topLevelWidgets())
+            for (QObject *tb : w->findChildren<QObject *>()) if (tb->inherits("TopToolbar")) { QMetaObject::invokeMethod(tb, "settingsRequested"); break; }
+        for (QWidget *w : QApplication::topLevelWidgets())
+            if (SettingsPanel *sp = w->findChild<SettingsPanel *>()) {
+                QSettings().setValue(QStringLiteral("settings/lastCategory"), int(1));
+                sp->show(); sp->raise();
+                for (QPushButton *b : sp->findChildren<QPushButton *>())
+                    if (b->objectName() == QLatin1String("settingsNavItem") && b->text() == QCoreApplication::translate("SettingsPanel", "Acessibilidade")) b->click();
+                QCoreApplication::processEvents();
+                sp->grab().save(dir + QStringLiteral("/settings.png"));
+                break;
+            }
+        ColorVision::setMode(ColorVision::Normal);
+        QFile out(dir + QStringLiteral("/cvd.txt"));
+        if (out.open(QIODevice::WriteOnly | QIODevice::Text)) QTextStream(&out) << log.join(QLatin1Char('\n'));
+        qInfo("smoke: fim");
+    });
+}
+
 void runSmokeTest(const QString &dir)
 {
     QTimer::singleShot(10000, qApp, [dir]() {
@@ -465,6 +1057,8 @@ void runSmokeTest(const QString &dir)
         qInfo("smoke: nova ideia %s", fired ? "acionada" : "NAO achada");
         QTimer::singleShot(10000, qApp, [dir]() {
             grabTopLevels(dir, QStringLiteral("2-editor"));
+            if (qEnvironmentVariableIsSet("QENNA_SMOKE_TYPIST")) { runTypistSmoke(dir); return; }
+            if (qEnvironmentVariableIsSet("QENNA_SMOKE_A11Y")) { runA11ySmoke(dir); return; }
             // tema escuro, pra conferir a barra de título nos prints da tela
             Theme::Manager::instance()->setCurrent(QStringLiteral("grace-dark"));
             QTimer::singleShot(3000, qApp, [dir]() {
@@ -535,7 +1129,22 @@ int main(int argc, char *argv[])
     // Tem que ser a primeira leitura do QSettings depois de nomear o app: logo
     // abaixo o idioma detectado já é gravado, e o registro deixaria de parecer
     // vazio numa instalação nova.
-    WhatsNewDialog::markFreshInstall(QSettings().allKeys().isEmpty());
+    const bool freshInstall = QSettings().allKeys().isEmpty();
+    WhatsNewDialog::markFreshInstall(freshInstall);
+    // Tema da primeira abertura (escolha do Pe, 08/12/2026): Code Dark Dimmed.
+    // O Grafite separava fundo e painel por 3 tons, e janela por cima (What's
+    // New, Main Menu) sumia no fundo. Gravado só em instalação nova: quem já
+    // usa o Qenna e nunca escolheu tema continua no Grafite, que segue sendo
+    // o padrão de quem não tem tema salvo. Gravado antes do Theme::Manager
+    // nascer, pra o Grafite não entrar nos "recentes" de quem nunca usou.
+    if (freshInstall) {
+        QSettings().setValue(QStringLiteral("theme/currentId"), QStringLiteral("code-dark-dimmed"));
+        // O tema salvo acima fazia a MainWindow achar que era usuário antigo (tem theme/currentId)
+        // e pular a escolha de tema do primeiro projeto. Marca explícita de "ainda não escolheu".
+        QSettings().setValue(QStringLiteral("onboarding/themeChosen"), false);
+        // Quem chega agora nunca viu o Mapa na LeftBar: o aviso de mudança não é pra ele.
+        QSettings().setValue(QStringLiteral("onboarding/mapMoved"), true);
+    }
     QApplication::setWindowIcon(QIcon(":/app/mira.png"));
 #ifdef Q_OS_LINUX
     // No Wayland a janela não carrega ícone próprio: o sistema acha o ícone e o
@@ -583,6 +1192,16 @@ int main(int argc, char *argv[])
     app.setStyleSheet(Theme::globalStyleSheet());
     Theme::applyToolTipPalette();
     app.installEventFilter(new TooltipThemeFilter(&app));
+    // Leitor de tela: todo controle sem nome ganha o da dica / placeholder (issue #4).
+    // QENNA_A11Y_NONAMER desliga (pra medir o antes); QENNA_A11Y_DUMP=<arquivo> lista quem segue sem nome.
+    if (!qEnvironmentVariableIsSet("QENNA_A11Y_NONAMER")) A11yNamer::install();
+    app.installEventFilter(new LongToolTipWrapper(&app));
+    if (qEnvironmentVariableIsSet("QENNA_A11Y_DUMP")) {
+        const QString dumpFile = qEnvironmentVariable("QENNA_A11Y_DUMP");
+        auto* dumpTimer = new QTimer(&app);
+        QObject::connect(dumpTimer, &QTimer::timeout, &app, [dumpFile]() { A11yNamer::dumpUnnamed(dumpFile); });
+        dumpTimer->start(700);
+    }
 
     QTranslator translator;
     {
@@ -670,6 +1289,18 @@ int main(int argc, char *argv[])
 
     const QString smokeDir = qEnvironmentVariable("QENNA_SMOKE");
     if (!smokeDir.isEmpty()) runSmokeTest(smokeDir);
+    if (qEnvironmentVariableIsSet("QENNA_SMOKE_SPELLUI")) runSpellUiSmoke(qEnvironmentVariable("QENNA_SMOKE_SPELLUI"));
+    if (qEnvironmentVariableIsSet("QENNA_SMOKE_SPELL")) runSpellSmoke(qEnvironmentVariable("QENNA_SMOKE_SPELL"));
+    if (qEnvironmentVariableIsSet("QENNA_SMOKE_STATS")) runStatsSmoke(qEnvironmentVariable("QENNA_SMOKE_STATS"));
+    if (qEnvironmentVariableIsSet("QENNA_SMOKE_CVD")) runCvdSmoke(qEnvironmentVariable("QENNA_SMOKE_CVD"));
+    if (qEnvironmentVariableIsSet("QENNA_SMOKE_SCENEBTN")) runSceneBtnSmoke(qEnvironmentVariable("QENNA_SMOKE_SCENEBTN"));
+#ifdef Q_OS_LINUX
+    // Teste da atualização pelo .deb (linux-build.yml): QENNA_TEST_DEB_UPDATE=
+    // <arquivo.deb> instala esse .deb como se fosse a versão nova baixada.
+    const QString debTest = qEnvironmentVariable("QENNA_TEST_DEB_UPDATE");
+    if (!debTest.isEmpty())
+        QTimer::singleShot(5000, &window, [&window, debTest]() { window.runDebUpdateTest(debTest); });
+#endif
 
     return app.exec();
 }

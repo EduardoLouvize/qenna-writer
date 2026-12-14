@@ -55,6 +55,7 @@ Now let's talk about what it offers — and why you need it.
 - [Installing on Mac](#installing-on-mac)
 - [Installing on Linux](#installing-on-linux)
 - [Languages](#languages)
+- [Accessibility](#accessibility)
 - [Source code](#source-code)
 - [Building from source](#building-from-source-windows)
 
@@ -397,13 +398,13 @@ music to help you lose yourself in your writing. You can add your own
 custom sounds too.
 
 
-**Make it yours!** — Qenna Writer comes with 536 built-in Themes by
+**Make it yours!** — Qenna Writer comes with 559 built-in Themes by
 default. That's Themes for days — nobody's got anything to complain about.
 But on the off chance none of them speak to you, feel free to build your
 own custom Themes! Background images, editor color, panel color, text
 color — everything is customizable and within reach.
 
-<img width="1198" height="759" alt="Qenna Writer - 536 built-in themes, with search, categories and a preview of each one" src="docs/img/panel-themes.webp" />
+<img width="1198" height="759" alt="Qenna Writer - 559 built-in themes, with search, categories and a preview of each one" src="docs/img/panel-themes.webp" />
 <img width="1196" height="726" alt="Qenna Writer - the Patterned filter: themes with photographic backgrounds" src="docs/img/panel-patterns.webp" />
 <img width="1001" height="736" alt="Qenna Writer - the Theme Creator: background image, gradient, vignette and grain" src="docs/img/panel-theme-creator.webp" />
 <img width="1199" height="720" alt="Qenna Writer - two themes compared side by side before switching" src="docs/img/panel-compare.webp" />
@@ -468,11 +469,53 @@ If nothing happens, your system is missing FUSE, which AppImages use:
 Keep the file in a folder that belongs to you (your home folder, for
 example) and Qenna will update itself, just like on Windows.
 
+### .deb (Ubuntu, Mint, Debian)
+
+Prefer a regular install, with Qenna in the applications menu? Download
+[`qenna-writer-linux.deb`](https://github.com/Pedrovskigg/qenna-writer/releases/latest/download/qenna-writer-linux.deb)
+and double-click it, or from the folder you downloaded it to:
+
+```
+sudo apt install ./qenna-writer-linux.deb
+```
+
+Qenna is installed in `/opt/qenna-writer` and can be started from the menu
+or with `qenna-writer`. The .deb updates itself too: when a new version comes
+out, click to update, type your system password, and Qenna reopens on the new
+version.
+
 ## Languages
 
 Qenna Writer is currently available in **PT-BR**, **EN-US**, **ES**,
 **IT**, and **FR**.
 Other languages will come in the future.
+
+## Accessibility
+
+Qenna Writer works with screen readers (NVDA and Narrator on Windows,
+Orca on Linux, VoiceOver on Mac). Since version 3.0:
+
+- Buttons, fields and lists across the app have names that the screen reader
+  announces. Icon-only buttons use the name of their tooltip.
+- Buttons that don't take focus when clicked can still be reached with Tab.
+- When you move with Tab, an outline shows which control has the focus. It
+  disappears as soon as you click with the mouse.
+- The theme grid and the theme picker of your first project can be browsed with
+  the arrow keys, and Enter applies the theme.
+- On the Board, Tab moves from card to card and the screen reader reads each
+  card's type and text, plus the lines that connect it to other cards (and
+  their names). Enter opens or edits the card.
+- On the reference map, Tab moves between your pins. Enter opens the pin.
+- The chapter and scene lists in the Manuscript panel announce each title.
+- Read aloud reads your text out loud, with adjustable voice and speed.
+- Settings > Accessibility has a color vision mode for protanopia,
+  deuteranopia and tritanopia. It changes the success, warning and error
+  colors of every theme, and the marker colors.
+
+Still visual-only for now: the World Builder map, the Galaxy Map, the Timeline
+and the Outline. If you use a screen reader and something gets in your way,
+please [open an issue](https://github.com/Pedrovskigg/qenna-writer/issues).
+It helps a lot.
 
 ## Source code
 
@@ -553,8 +596,12 @@ Qenna Writer is open for reading, modification, and redistribution.
 However, any and all redistribution of the code must remain free of
 charge and open. See the full license here: [LICENSE](LICENSE).
 
-(GPL-3.0, supplemented by a Commons Clause condition and a mandatory
-author-attribution term.)
+(The Qenna Writer License: the GPL-3.0 text plus its own conditions,
+which cannot be removed. In short: no selling it; keep the credit
+"Originally created by P.H. Lobato"; a modified version must say it is
+modified and use another name and logo, because "Qenna" and its logo
+are reserved; and the author's name can't be used to promote a
+modified version. Brazilian law applies.)
 
 Third-party components (Qt, Hunspell, FFmpeg, bundled fonts, etc.)
 keep their own licenses — see

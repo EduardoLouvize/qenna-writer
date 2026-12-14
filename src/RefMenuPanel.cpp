@@ -1,4 +1,5 @@
 #include "RefMenuPanel.h"
+#include "ColorVision.h"
 #include "DocPreview.h"
 
 #include "ConstrutorStore.h"
@@ -600,6 +601,14 @@ void RefMenuPanel::buildUi()
     m_pinBtn->setCursor(Qt::PointingHandCursor);
     connect(m_pinBtn, &QToolButton::clicked, this, &RefMenuPanel::onTogglePin);
     hLay->addWidget(m_pinBtn);
+
+    auto* tipsBtn = new QToolButton(m_header);
+    tipsBtn->setObjectName(QStringLiteral("refTinyBtn"));
+    tipsBtn->setText(QStringLiteral("?"));
+    tipsBtn->setToolTip(tr("Passo a passo da Referência"));
+    tipsBtn->setCursor(Qt::PointingHandCursor);
+    connect(tipsBtn, &QToolButton::clicked, this, &RefMenuPanel::tipsRequested);
+    hLay->addWidget(tipsBtn);
 
     m_closeBtn = new QToolButton(m_header);
     m_closeBtn->setObjectName(QStringLiteral("refTinyBtn"));
@@ -3681,7 +3690,7 @@ void RefMenuPanel::renderDoc(DocView& v, const QString& key)
         v.browser->setHtml(QStringLiteral("<p style='color:%2;'>%1</p>")
                                .arg(tr("(documento vazio)"), Theme::textMuted()));
     } else {
-        v.browser->setHtml(rest);
+        v.browser->setHtml(ColorVision::markerHtmlForDisplay(rest));   // grifos na cor da tela
     }
 
     // O HTML salvo vem com `color:` inline do tema da hora em que foi escrito
@@ -4046,7 +4055,7 @@ void RefMenuPanel::commitEdit()
         if (parts.size() < 2 || !m_construtorStore) return;
         const ConstrutorStore::System* sys = m_construtorStore->system(parts.at(1));
         if (!sys) return;
-        const QString html = m_preview->toHtml();
+        const QString html = ColorVision::markerHtmlForStorage(m_preview->toHtml());
         if (parts.size() >= 3) {
             if (const ConstrutorStore::Node* node = findConstrutorNode(sys, parts.at(2)))
                 m_construtorStore->updateNode(sys->id, node->id, node->name, html);
@@ -4060,7 +4069,7 @@ void RefMenuPanel::commitEdit()
         if (parts.size() < 2 || !m_territorioStore) return;
         const TerritorioStore::Territorio* ter = m_territorioStore->territorio(parts.at(1));
         if (!ter) return;
-        const QString html = m_preview->toHtml();
+        const QString html = ColorVision::markerHtmlForStorage(m_preview->toHtml());
         if (parts.size() >= 3) {
             if (const TerritorioStore::Node* node = findTerritorioNode(ter, parts.at(2)))
                 m_territorioStore->updateNode(ter->id, node->id, node->name, html);
@@ -4071,7 +4080,7 @@ void RefMenuPanel::commitEdit()
     }
 
     if (!m_cache) return;
-    m_cache->set(m_editingKey, m_preview->toHtml(), /*markDirty=*/true);
+    m_cache->set(m_editingKey, ColorVision::markerHtmlForStorage(m_preview->toHtml()), /*markDirty=*/true);
 }
 
 void RefMenuPanel::onToggleEdit(bool on)

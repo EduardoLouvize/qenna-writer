@@ -6,6 +6,8 @@
 
 #include <QHash>
 #include <QList>
+#include <QPointer>
+#include <QRect>
 #include <QString>
 #include <QStringList>
 #include <QWidget>
@@ -37,6 +39,11 @@ public:
     // Eventos com placeId == territorioId — usado pelo "O que aconteceu
     // aqui" do Criador de Mundos (filtro puro, não duplica dado).
     QList<TimelineEvent> eventsForPlace(const QString& territorioId) const;
+    // Criador de Mundos 3.0: a lista de eventos pro tipo Evento (fonte única com a Timeline).
+    QList<TimelineEvent> allEvents() const { return m_events; }
+    // Criador de Mundos 3.0: "+ novo evento neste dia". Abre a janela de novo evento
+    // com o marcador de tempo preenchido; devolve o id ou vazio se cancelou.
+    QString promptWorldEvent(const QString& marker);
     // Zera placeId de todo evento que apontava pro território excluído —
     // chamado pelo MainWindow ao excluir um Território no Criador de Mundos,
     // pra não deixar placeId órfão apontando pra um território inexistente.
@@ -84,7 +91,17 @@ public:
     // se isVisible()). Usado depois de edições feitas fora daqui.
     void refreshFromModel();
 
+    // Dicas da primeira vez (Tutorial Lab 5, aprovado 08/12/2026). Duas partes:
+    // "timeline" (a barra) e "timelineBoard" (o quadro, só com datas). A
+    // MainWindow liga as duas funções nas chaves de onboarding.
+    std::function<bool(const QString&)> tipsDue;
+    std::function<void(const QString&)> tipsSeen;
+    void startTips();
+    bool tipsRunning() const;
+
 signals:
+    // O "?" do cabeçalho: o passo a passo deste painel (10/12/2026).
+    void tipsRequested();
     void closeRequested();
     void exportEventAsDoc(TimelineEvent data);
     // "Abrir no editor" do painel lateral. textPos >= 0 = posiciona o cursor.
@@ -96,6 +113,7 @@ protected:
     void closeEvent(QCloseEvent* event)   override;
     void keyPressEvent(QKeyEvent* event)  override;
     void showEvent(QShowEvent* event)     override;
+    void hideEvent(QHideEvent* event)     override;
     bool eventFilter(QObject* obj, QEvent* ev) override;
 
 private slots:
@@ -110,6 +128,27 @@ private slots:
 
 private:
     void buildUi();
+    // Dicas (TimelineTips.cpp)
+    void maybeStartTips();
+    bool tipsBoardReady() const;   // pelo menos dois capítulos com data
+    QRect tipRect(const QList<QWidget*>& ws) const;
+    QRect tipFromTracks(const QRect& r) const;
+    QString tipPickEvent(bool preferBranch, const QString& avoid) const;
+    QPointer<class OnboardingTour> m_tips;
+    bool m_tipBraided = false;     // as dicas puseram na Trança (voltam pros Trilhos)
+    QString m_tipEvent, m_tipDrag;
+    // Reforço de 11/12/2026: as dicas do Preencher e as emendas entre as partes.
+    void startFillTips();           // as dicas de dentro do Preencher
+    void chainTipsToFill();         // clicou no Preencher pelo balão: as dicas seguem lá dentro
+    void tipsFillOpened();          // o Preencher abriu (setFillOpen)
+    void tipsFillClosed();          // fechou: some com as dicas dele; o quadro pode começar
+    QWidget* tipFillPart(const char* name) const;   // peça visível do Preencher pelo objectName
+    QRect tipFillRect(const char* name, int dx = 4, int top = 4, int bottom = 4) const;
+    bool m_tipsInFill = false;      // as dicas abertas são as do Preencher
+    bool m_tipsChain = false;       // veio do balão "Comece por aqui": não espera o "já viu"
+    bool m_tipsAndou = false;       // o quadro começa porque o Preencher acabou de fechar com datas
+    QString m_tipsStepTag;          // em que balão as dicas estão ("comece" = o do Preencher)
+    QStringList m_tipsShownParts;   // as partes do passeio aberto (intro, barra, quadro)
     // Dialog compartilhado de nome+cor+importância. Edita `def` in-place.
     // isNew muda só os textos (título/botão). Retorna true se confirmado.
     bool editTimelineDef(TimelineDef& def, bool isNew);
@@ -236,6 +275,7 @@ private:
     class QToolButton*  m_msBtn       = nullptr;
     class QToolButton*  m_segTracks   = nullptr;
     class QToolButton*  m_segBraid    = nullptr;
+    class QPushButton*  m_addBtn      = nullptr;
     QWidget*            m_searchBox   = nullptr;
     class QToolButton*  m_searchBtn   = nullptr;
     QLineEdit*          m_searchEdit  = nullptr;

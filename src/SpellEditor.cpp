@@ -1,4 +1,10 @@
 #include "SpellEditor.h"
+#include "DropCap.h"
+#include "Typist.h"
+#include "TypewriterMode.h"
+#include <QInputMethodEvent>
+#include <QVariantAnimation>
+#include <QWheelEvent>
 #include <QPaintEvent>
 #include <QToolTip>
 
@@ -22,6 +28,10 @@
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QPixmap>
+#include <QPointer>
+#include <QRegion>
+#include <QTextLayout>
+#include <QFontMetricsF>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -120,6 +130,8 @@ qreal liveMargin(const QTextDocument* d) { return d->rootFrame()->frameFormat().
 SpellEditor::SpellEditor(QWidget* parent)
     : QTextEdit(parent)
 {
+    // Leitor de tela: o campo onde se escreve anuncia o que é (issue #4). Quem cria pode trocar.
+    setAccessibleName(tr("Texto"));
     // Registra nosso handler que substitui o padrão do Qt para imagens.
     // O padrão não seta SmoothPixmapTransform, causando escala com baixa qualidade.
     document()->documentLayout()->registerHandler(
@@ -128,6 +140,7 @@ SpellEditor::SpellEditor(QWidget* parent)
     // Modo de página: o QTextEdit mede a rolagem até a última linha; a folha
     // vai além dela (até o pé da página). Toda vez que ele refaz a conta, estica.
     connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, [this]() { extendScrollToLastPage(); });
+    connect(TypewriterMode::notifier(), &TypewriterMode::Notifier::changed, this, &SpellEditor::typewriterToggled);
     // Rolagem curta (bug do Pe no livro inteiro, 16/11/2026): ao chegar no fim da
     // rolagem, e logo depois que o layout assenta, confere se o documento é mais
     // alto do que a barra acha.
@@ -162,6 +175,15 @@ void SpellEditor::syncScrollRangeToDocument()
 void SpellEditor::setPageMargins(int left, int top, int right, int bottom)
 {
     m_pageMargins = QMargins(left, top, right, bottom);
+    updateScreenplayColumn();
+}
+
+void SpellEditor::setTypistInset(int extraTop, int bottom)
+{
+    extraTop = qMax(0, extraTop);
+    if (extraTop == m_typistTop && bottom == m_typistBottom) return;
+    m_typistTop = extraTop;
+    m_typistBottom = bottom;
     updateScreenplayColumn();
 }
 
@@ -234,15 +256,88 @@ void SpellEditor::setMarginOutsideHistory(qreal margin)
 
 void SpellEditor::extendScrollToLastPage()
 {
-    if (!m_pageMode || m_adjustingRange) return;
+    if (m_adjustingRange) return;
+    const bool tw = typewriterOn();
+    if (!m_pageMode && !tw) return;
     QScrollBar* sb = verticalScrollBar();
-    const int pitch = pagePitch();
-    const int pages = sheetsIn(document(), pitch);
-    const int wanted = qMax(0, pages * pitch - viewport()->height());
-    if (sb->maximum() >= wanted) return;
+    // Onde a rolagem termina sem o modo máquina: no pé da última folha (modo de
+    // página) ou na última linha. Calculado do zero, nunca a partir da barra
+    // (que já pode estar esticada por nós).
+    int natural;
+    if (m_pageMode) {
+        const int pitch = pagePitch();
+        natural = qMax(0, sheetsIn(document(), pitch) * pitch - viewport()->height());
+    } else {
+        natural = qMax(0, qCeil(document()->documentLayout()->documentSize().height()) - viewport()->height());
+    }
+    if (!tw) {
+        if (sb->maximum() >= natural) return;
+        m_adjustingRange = true;
+        sb->setRange(0, natural);
+        m_adjustingRange = false;
+        return;
+    }
+    // Meia tela antes do começo e depois do fim: a primeira e a última linha
+    // também chegam ao meio. O vazio rola junto com o texto (valor negativo da
+    // barra = o texto desce), sem faixa parada na tela.
+    const int reach = typewriterReach();
+    const int lo = -reach, hi = natural + reach;
+    if (sb->minimum() == lo && sb->maximum() == hi) return;
     m_adjustingRange = true;
-    sb->setRange(0, wanted);
+    sb->setRange(lo, hi);
     m_adjustingRange = false;
+}
+
+bool SpellEditor::typewriterOn() const
+{
+    // No Penina Typist em texto corrido a máquina já faz isso do jeito dela.
+    return TypewriterMode::enabled() && !(Typist::active() && !m_pageMode);
+}
+
+void SpellEditor::typewriterCenter(bool animate)
+{
+    if (!typewriterOn() || !isVisible()) return;
+    extendScrollToLastPage();
+    QScrollBar* sb = verticalScrollBar();
+    const QRect cr = cursorRect();
+    const int target = qBound(sb->minimum(), sb->value() + cr.center().y() - viewport()->height() / 2, sb->maximum());
+    if (m_twAnim) m_twAnim->stop();
+    if (qAbs(target - sb->value()) < 2) return;
+    // Pulo grande (Ctrl+Home, outra página): vai direto. Linha a linha: desliza.
+    if (!animate || qAbs(target - sb->value()) > viewport()->height()) {
+        sb->setValue(target);
+        return;
+    }
+    if (!m_twAnim) {
+        m_twAnim = new QVariantAnimation(this);
+        m_twAnim->setDuration(120);
+        m_twAnim->setEasingCurve(QEasingCurve::OutCubic);
+        connect(m_twAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+            verticalScrollBar()->setValue(v.toInt());
+        });
+    }
+    m_twAnim->setStartValue(sb->value());
+    m_twAnim->setEndValue(target);
+    m_twAnim->start();
+}
+
+void SpellEditor::typewriterToggled()
+{
+    if (m_twAnim) m_twAnim->stop();
+    if (typewriterOn()) {
+        typewriterCenter(true);
+        return;
+    }
+    // Desligou: a barra volta à conta do Qt (o valor negativo é cortado sozinho).
+    if (QAbstractTextDocumentLayout* lay = document()->documentLayout())
+        emit lay->documentSizeChanged(lay->documentSize());
+    QScrollBar* sb = verticalScrollBar();
+    if (sb->minimum() < 0) {
+        m_adjustingRange = true;
+        sb->setRange(0, qMax(0, sb->maximum()));
+        m_adjustingRange = false;
+    }
+    extendScrollToLastPage();
 }
 
 QList<QRect> SpellEditor::paperRects(const QRect& area) const
@@ -311,6 +406,9 @@ void SpellEditor::updateScreenplayColumn()
         // a MainWindow troca o padding do QSS pra o texto não mudar de lugar.
         m.setTop(0);
         m.setBottom(0);
+    } else {
+        m.setTop(m.top() + m_typistTop);
+        if (m_typistBottom >= 0) m.setBottom(m_typistBottom);
     }
     if (m_screenplayMode) {
         // Largura que o texto teria só com a margem da página.
@@ -671,6 +769,70 @@ bool SpellEditor::event(QEvent* e)
     return r;
 }
 
+// Letra capitular: o realce deixou no texto um espaço invisível marcado
+// (DropCap::MarkProperty); aqui a letra grande é desenhada por cima, na linha
+// de base da primeira linha do parágrafo.
+void SpellEditor::paintDropCaps(const QRect& area)
+{
+    QVector<QRect> painted;
+    QVector<QRgb> paintedColors;
+    const int top = verticalScrollBar()->value();
+    const QTextBlock first = cursorForPosition(QPoint(0, 0)).block();
+    const QTextBlock last = cursorForPosition(QPoint(0, viewport()->height())).block();
+    QPainter p(viewport());
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setRenderHint(QPainter::TextAntialiasing);
+    for (QTextBlock b = first; b.isValid(); b = b.next()) {
+        const QTextLayout* layout = b.layout();
+        if (layout && layout->lineCount() > 0) {
+            for (const QTextLayout::FormatRange& r : layout->formats()) {
+                if (!r.format.boolProperty(DropCap::MarkProperty)) continue;
+                const QFont font = qvariant_cast<QFont>(r.format.property(DropCap::FontProperty));
+                const QString text = r.format.stringProperty(DropCap::TextProperty);
+                // A cor do texto como ele aparece: a do trecho, ou a que uma camada
+                // por cima pinta (o modo foco acende o parágrafo atual assim).
+                const int at = b.position() + r.start;
+                QTextCursor c(b);
+                c.setPosition(at + 1);
+                QBrush ink = c.charFormat().foreground();
+                for (const QTextEdit::ExtraSelection& sel : extraSelections()) {
+                    if (sel.cursor.selectionStart() <= at && at < sel.cursor.selectionEnd()
+                        && sel.format.hasProperty(QTextFormat::ForegroundBrush))
+                        ink = sel.format.foreground();
+                }
+                const QColor color = ink.style() != Qt::NoBrush ? ink.color() : palette().color(QPalette::Text);
+                const QTextLine line = layout->lineForTextPosition(r.start);
+                if (!line.isValid()) break;
+                const QRectF blockRect = document()->documentLayout()->blockBoundingRect(b);
+                const QPointF origin(blockRect.left() + line.cursorToX(r.start) - horizontalScrollBar()->value(),
+                                     blockRect.top() + line.y() + line.ascent() - top);
+                const QRect box = QFontMetricsF(font).boundingRect(text).translated(origin).toAlignedRect().adjusted(-2, -2, 2, 2);
+                painted.append(box);
+                paintedColors.append(color.rgba());
+                if (!box.intersects(area)) break;
+                p.setFont(font);
+                p.setPen(color);
+                p.drawText(origin, text);
+                break;
+            }
+        }
+        if (b == last) break;
+    }
+    // A letra passa do alto da linha: se ela mudou de lugar, o pedaço antigo
+    // fora da linha não seria repintado sozinho.
+    // Idem quando muda a cor (o modo foco acende outro parágrafo).
+    if (painted != m_dropCapRects || paintedColors != m_dropCapColors) {
+        m_dropCapColors = paintedColors;
+        QRegion dirty;
+        for (const QRect& r : std::as_const(m_dropCapRects)) dirty += r;
+        for (const QRect& r : std::as_const(painted)) dirty += r;
+        m_dropCapRects = painted;
+        if (!dirty.isEmpty()) QTimer::singleShot(0, viewport(), [vp = QPointer<QWidget>(viewport()), dirty]() {
+            if (vp) vp->update(dirty);
+        });
+    }
+}
+
 void SpellEditor::paintEvent(QPaintEvent* event)
 {
     if (m_beforePaint) m_beforePaint();
@@ -686,6 +848,7 @@ void SpellEditor::paintEvent(QPaintEvent* event)
         m_underlay(under, event->rect().translated(at));
     }
     QTextEdit::paintEvent(event);
+    paintDropCaps(event->rect());
     if (m_pulseLength > 0 && m_pulse > 0
         && m_pulseStart + m_pulseLength < document()->characterCount()) {
         QTextCursor a(document());
@@ -839,8 +1002,27 @@ void SpellEditor::keyPressEvent(QKeyEvent* event)
         m_lastNameFix = NameFix();
 
     const NameFix fix = nameFixBeforeKey(event);
+    const int posBefore = textCursor().position();
+    const int revBefore = document()->revision();
     handleKey(event);
     if (fix.start >= 0) applyNameFix(fix);
+    // Modo máquina de escrever: a tecla que escreveu ou andou com o cursor puxa a linha pro meio.
+    if (typewriterOn() && (textCursor().position() != posBefore || document()->revision() != revBefore))
+        typewriterCenter(true);
+}
+
+void SpellEditor::inputMethodEvent(QInputMethodEvent* event)
+{
+    QTextEdit::inputMethodEvent(event);
+    // O ditado do Windows (Win+H) e os acentos compostos chegam por aqui.
+    if (typewriterOn() && !event->commitString().isEmpty()) typewriterCenter(true);
+}
+
+void SpellEditor::wheelEvent(QWheelEvent* event)
+{
+    // A roda manda: a linha só volta pro meio na próxima tecla.
+    if (m_twAnim) m_twAnim->stop();
+    QTextEdit::wheelEvent(event);
 }
 
 void SpellEditor::handleKey(QKeyEvent* event)

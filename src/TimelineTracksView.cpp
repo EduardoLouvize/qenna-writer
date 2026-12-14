@@ -1041,6 +1041,15 @@ protected:
         p.setFont(fh); p.setPen(pal.dim);
         p.drawText(QPointF(16, 10 + QFontMetricsF(fh).ascent()), QCoreApplication::translate("TimelineTracks", "ELENCO"));
         m_rows.clear();
+        // Vazio, ele parecia quebrado (11/12/2026): uma frase diz de onde ele vem.
+        if (d.chars.isEmpty() && !d.cols.isEmpty()) {
+            p.setFont(uiFont(11.5));
+            p.setPen(pal.dim);
+            const QRect tr(G + 20, 8, qMin(560, width() - G - 40), int(kCastTop) + 40);
+            p.drawText(tr, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
+                       QCoreApplication::translate("TimelineTracks",
+                           "Ninguém por aqui ainda. As fichas da gaveta de Personagens aparecem aqui quando o nome delas está no texto."));
+        }
         const QFont fn = uiFont(12);
         const QFontMetricsF mn(fn);
         for (int ci = 0; ci < d.chars.size(); ++ci) {
@@ -1206,8 +1215,76 @@ qreal TimelineTracksView::lanesContentH() const
 {
     return 12.0 + m_data.lanes.size() * laneH() + 8.0 + (hasLoose() ? 64.0 : 0.0);
 }
-qreal TimelineTracksView::castContentH() const { return kCastTop + m_data.chars.size() * kCastRow + 12.0; }
+qreal TimelineTracksView::castContentH() const
+{
+    // Elenco vazio (com capítulos): espaço pra frase que explica de onde ele vem.
+    if (m_data.chars.isEmpty() && !m_data.cols.isEmpty()) return kCastTop + 58.0;
+    return kCastTop + m_data.chars.size() * kCastRow + 12.0;
+}
 int TimelineTracksView::sx() const { return m_hbar ? m_hbar->value() : 0; }
+
+namespace {
+QRect areaRect(const QScrollArea* a, const QWidget* to)
+{
+    if (!a || !a->isVisible()) return QRect();
+    const QWidget* vp = a->viewport();
+    return QRect(vp->mapTo(to, QPoint(0, 0)), vp->size());
+}
+} // namespace
+
+QRect TimelineTracksView::tipLaneGutter() const
+{
+    if (m_data.lanes.isEmpty()) return QRect();
+    const QPoint o = m_lanes->mapTo(this, QPoint(0, 0));
+    const QRect r(o.x() + 2, o.y() + 6, kGutter - 4, int(m_data.lanes.size() * laneH()) + 4);
+    return r.intersected(areaRect(m_laneArea, this));
+}
+
+QRect TimelineTracksView::tipLaneRow(int lane) const
+{
+    if (lane < 0 || lane >= m_data.lanes.size()) return QRect();
+    const QString id = m_data.lanes[lane].id;
+    int last = -1;
+    for (const auto& e : m_data.events)
+        if (e.laneId == id && e.col > last) last = e.col;
+    const QPoint o = m_lanes->mapTo(this, QPoint(0, 0));
+    const qreal top = yLane(lane) - lineOff() + 4;
+    const qreal right = last < 0 ? kGutter : kGutter + xCol(last) - sx() + colW() / 2.0;
+    const QRect r(o.x() + 2, o.y() + int(top), int(right) - 2, int(laneH()) - 8);
+    return r.intersected(areaRect(m_laneArea, this));
+}
+
+QRect TimelineTracksView::tipEventRect(const QString& id) const
+{
+    const Tracks::Event* e = m_data.event(id);
+    if (!e || e->col < 0) return QRect();
+    const int li = m_data.laneIndex(e->laneId);
+    if (li < 0) return QRect();
+    const qreal cx = kGutter + xCol(e->col) - sx();
+    const qreal cy = yLane(li);
+    const QRect vis = areaRect(m_laneArea, this);
+    const QPoint c = m_lanes->mapTo(this, QPoint(int(cx), int(cy)));
+    if (!vis.contains(c) || c.x() < vis.left() + kGutter + 8) return QRect();
+    const int h = m_density == Dots ? 30 : (m_density == Titles ? 62 : 120);
+    const int w = int(colW()) - 12;
+    return QRect(c.x() - w / 2, c.y() - 15, w, h).intersected(vis);
+}
+
+QRect TimelineTracksView::tipCastHeader() const
+{
+    if (!m_cast) return QRect();
+    const QRect vis = areaRect(m_castArea, this);
+    if (vis.isNull()) return QRect();
+    return QRect(vis.left() + 2, vis.top() + 2, vis.width() - 4, qMin(vis.height() - 4, int(castContentH())));
+}
+
+QRect TimelineTracksView::tipCastGutter() const
+{
+    if (m_data.chars.isEmpty()) return QRect();
+    const QPoint o = m_cast->mapTo(this, QPoint(0, 0));
+    const QRect r(o.x() + 2, o.y() + 4, kGutter - 4, int(castContentH()) - 4);
+    return r.intersected(areaRect(m_castArea, this));
+}
 
 void TimelineTracksView::setData(const Tracks::Data& data)
 {

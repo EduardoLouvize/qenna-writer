@@ -76,6 +76,13 @@ struct ToolOpts {
     // Alta é o desenho de sempre. Nada some do mapa: só muda em quantos pixels se pinta.
     int terrainQ = 2;
     int spriteQ = 2;
+    double labelScale = 1;   // tamanho dos nomes (a faixa do Criador de Mundos usa um mapa pequeno)
+    double spriteSize = 1;   // tamanho das construções e dos símbolos (o minimapa do Criador usa menos; 01/12)
+    // minimapa do Criador (Pe, 01/12: "a qualidade cai com o zoom longe e mata o mapa pequeno"): lodBias > 1 pinta o
+    // chão mais fino do que o zoom pediria; outlineScale afina o contorno dos territórios
+    double lodBias = 1;
+    double outlineScale = 1;
+    double minZoomFit = 0.35; // o quanto dá pra afastar, em relação ao mapa inteiro na tela (o Criador não deixa passar dele)
 };
 
 struct GlTerrain;   // CartoGl.h
@@ -114,6 +121,8 @@ public:
     void zoomBy(double f, QPointF at = QPointF(-1, -1));
     double zoom() const { return m_zoom; }
     double fitZoom() const { return m_fitZoom; }
+    // o zoom de enquadrar medido agora (o m_fitZoom só se refaz no fit/voo: depois de mudar de tamanho ele fica velho)
+    double fitZoomNow() const { if (!m_world || width() < 10) return m_fitZoom; double z, px, py; fitTarget(z, px, py); return z; }
     double sq() const;
 
     // ferramentas
@@ -168,6 +177,7 @@ public:
     std::array<double, 2> screenToWorld(QPointF s) const;
     QString timing() const { return m_timing; }
     bool busy() const { return m_jobs.load() > 0; }
+    bool dragging() const { return m_drag != Drag::None; }
 
 signals:
     void viewChanged();                       // ângulo, inclinação, zoom ou modo
@@ -276,6 +286,11 @@ private:
     void requestLive();
     static void litImage(Detail& d, const std::vector<float>& lut);
     QImage m_present;                // o que vai pra tela (com a luz da hora)
+    // minimapa (lodBias > 1): a pintura encolhida por média de área, do tamanho da tela. Encolher 3-5× direto no
+    // drawImage (bilinear, sem mipmap) deixava o chão granulado e com cara de baixa qualidade (Pe, 01/12)
+    QImage m_mip;
+    quint64 m_presentRev = 0, m_mipRev = ~0ull;
+    bool m_mipPoke = false;
     std::vector<uint8_t> m_lit;
     std::vector<float> m_lut;
     double m_litHour = kHourDefault;
@@ -295,6 +310,7 @@ private:
 
     // pintura em segundo plano
     QThreadPool* m_pool = nullptr;
+    QThreadPool* m_livePool = nullptr;    // a prévia do giro: fila própria, que também lê o mundo (o waitIdle espera as duas)
     std::atomic<int> m_jobs{ 0 };
     int m_gen = 0;
     QTimer m_settle;

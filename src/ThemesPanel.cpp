@@ -1,4 +1,5 @@
 #include "ThemesPanel.h"
+#include "A11y.h"
 
 #include "Theme.h"
 #include "ThemeEditorDialog.h"
@@ -7,12 +8,14 @@
 #include "ThemeScene.h"
 #include "AnimBackground.h"
 #include "IconUtils.h"
+#include "Typist.h"
 
 #include <QAbstractButton>
 #include <QApplication>
 #include <QActionGroup>
 #include <QCheckBox>
 #include <QCollator>
+#include <QColorDialog>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
@@ -36,6 +39,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
+#include <QSlider>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QTimeEdit>
@@ -119,6 +123,57 @@ bool isTonyPick(const QString& id)
 {
     return id == QLatin1String("desk-mahogany");
 }
+// Themes Especiais (05/12/2026): homenagens, com título na fonte própria do tema
+// (a do alto da folha) e o adorno dourado na grade e no lado do painel.
+bool isSpecial(const Theme::MiraTheme& t) { return t.category == QLatin1String("especiais"); }
+int specialNumber(const QString& id) { return id == Typist::kThemeId ? 1 : 0; }
+const QColor kSpecialGold(201, 162, 74);
+const QColor kSpecialGoldLight(241, 212, 138);
+QFont specialTitleFont(const Theme::MiraTheme& t, int pxSize)
+{
+    QFont f(t.docHeaderFont.isEmpty() ? QStringLiteral("Special Elite") : t.docHeaderFont);
+    f.setPixelSize(pxSize);
+    return f;
+}
+
+// O adorno embaixo do nome de um Theme Especial: filete dourado com losangos
+// nas pontas e "Tema especial nº 1" no meio, como o decalque da máquina.
+class SpecialOrnament : public QWidget {
+public:
+    explicit SpecialOrnament(QWidget* parent) : QWidget(parent) { setFixedHeight(20); }
+    void setNumber(int n) { m_n = n; update(); }
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        QFont f(QStringLiteral("Cinzel"));
+        f.setPixelSize(10);
+        f.setLetterSpacing(QFont::AbsoluteSpacing, 1.6);
+        const QString text = QCoreApplication::translate("ThemesPanel", "Tema especial nº %1").arg(m_n).toUpper();
+        const QFontMetricsF fm(f);
+        const double cy = height() / 2.0, tw = fm.horizontalAdvance(text), x0 = 4, x1 = width() - 4;
+        const double tl = (width() - tw) / 2 - 10, tr = (width() + tw) / 2 + 10;
+        QColor line = kSpecialGold;
+        line.setAlphaF(0.75);
+        p.setPen(QPen(line, 1));
+        p.drawLine(QPointF(x0 + 8, cy), QPointF(tl, cy));
+        p.drawLine(QPointF(tr, cy), QPointF(x1 - 8, cy));
+        p.setPen(Qt::NoPen);
+        p.setBrush(kSpecialGold);
+        for (double x : { x0 + 4, x1 - 4 }) {
+            QPolygonF d;
+            d << QPointF(x, cy - 4) << QPointF(x + 4, cy) << QPointF(x, cy + 4) << QPointF(x - 4, cy);
+            p.drawPolygon(d);
+        }
+        p.setFont(f);
+        p.setPen(kSpecialGoldLight);
+        p.drawText(QRectF(0, 0, width(), height()), Qt::AlignCenter, text);
+    }
+private:
+    int m_n = 1;
+};
+
 bool isRecommended(const QString& id)
 {
     for (const auto& ids : recommended()) if (ids.contains(id)) return true;
@@ -209,7 +264,7 @@ private:
 
 // Uma widget só pinta a grade inteira (só as linhas visíveis). Com 300+ temas,
 // um widget por miniatura custava segundos pra abrir o painel.
-class ThemeGridView : public QWidget {
+class ThemeGridView : public QWidget, public A11yItemSource {
 public:
     std::function<void(const QString&)> onHover, onClick, onDoubleClick, onFavorite;
     std::function<void()> onNew;
@@ -217,6 +272,9 @@ public:
     explicit ThemeGridView(QWidget* parent) : QWidget(parent)
     {
         setMouseTracking(true);
+        // Teclado (issue #4): setas andam pela grade e já mostram o tema ao lado, Enter aplica, F favorita.
+        setFocusPolicy(Qt::StrongFocus);
+        setAccessibleName(QCoreApplication::translate("ThemesPanel", "Temas"));
         connect(ImageCache::instance(), &ImageCache::ready, this, [this](const QString&, int cap) {
             if (cap == ImageCache::kThumbCap) update();
         });
@@ -228,10 +286,42 @@ public:
         m_newTile = newTile;
         m_empty = emptyText;
         m_hover = -1;
+        m_kb = -1;
         relayout();
         update();
+        A11y::itemsChanged(this);
     }
-    void setSelected(const QString& id) { m_selected = id; update(); }
+    void setSelected(const QString& id)
+    {
+        m_selected = id;
+        // o foco do teclado acompanha a escolha feita com o mouse
+        for (int i = 0; i < count(); ++i) if (!id.isEmpty() && idAt(i) == id) m_kb = i;
+        update();
+    }
+
+    // ---- leitor de tela
+    int a11yCount() const override { return count(); }
+    QString a11yName(int i) const override
+    {
+        if (m_newTile && i == 0) return QCoreApplication::translate("ThemesPanel", "Novo tema");
+        const Theme::MiraTheme* t = themeAt(i);
+        return t ? t->name : QString();
+    }
+    QString a11yDescription(int i) const override
+    {
+        const Theme::MiraTheme* t = themeAt(i);
+        if (!t) return {};
+        QStringList bits;
+        const auto* mgr = Theme::Manager::instance();
+        if (t->id == mgr->current().id) bits << QCoreApplication::translate("ThemesPanel", "Em uso");
+        if (isSpecial(*t)) bits << QCoreApplication::translate("ThemesPanel", "Especial");
+        if (mgr->isFavorite(t->id)) bits << QCoreApplication::translate("ThemesPanel", "Favorito");
+        return bits.join(QStringLiteral(", "));
+    }
+    QRect a11yRect(int i) const override { return cell(i).toAlignedRect(); }
+    bool a11ySelected(int i) const override { const auto* t = themeAt(i); return t && t->id == m_selected; }
+    int a11yFocus() const override { return m_kb; }
+    void a11yActivate(int i) override { activate(i, true); }
     bool contains(const QString& id) const
     {
         for (const auto& t : m_themes) if (t.id == id) return true;
@@ -301,6 +391,48 @@ protected:
             const QPixmap bg = t.backgroundImage.isEmpty() ? QPixmap()
                              : ImageCache::instance()->get(t.backgroundImage, ImageCache::kThumbCap);
             ThemeScene::paintThumb(p, th, t, bg, 6);
+            if (isSpecial(t)) {
+                // Moldura dourada dupla com losangos nos cantos e a plaquinha "ESPECIAL"
+                p.save();
+                p.setBrush(Qt::NoBrush);
+                p.setPen(QPen(kSpecialGold, 1.6));
+                p.drawRoundedRect(th.adjusted(0.8, 0.8, -0.8, -0.8), 6, 6);
+                QColor in = kSpecialGoldLight;
+                in.setAlphaF(0.55);
+                p.setPen(QPen(in, 0.8));
+                p.drawRoundedRect(th.adjusted(3.5, 3.5, -3.5, -3.5), 4, 4);
+                p.setPen(Qt::NoPen);
+                p.setBrush(kSpecialGold);
+                for (const QPointF& c0 : { th.topLeft() + QPointF(3.5, 3.5), th.topRight() + QPointF(-3.5, 3.5),
+                                           th.bottomLeft() + QPointF(3.5, -3.5), th.bottomRight() + QPointF(-3.5, -3.5) }) {
+                    QPolygonF d;
+                    d << c0 + QPointF(0, -3.2) << c0 + QPointF(3.2, 0) << c0 + QPointF(0, 3.2) << c0 + QPointF(-3.2, 0);
+                    p.drawPolygon(d);
+                }
+                QFont pf(QStringLiteral("Cinzel"));
+                pf.setPixelSize(8);
+                pf.setWeight(QFont::Bold);
+                pf.setLetterSpacing(QFont::AbsoluteSpacing, 1.2);
+                const QString plate = QCoreApplication::translate("ThemesPanel", "Especial").toUpper();
+                const double pw = QFontMetricsF(pf).horizontalAdvance(plate) + 12;
+                const QRectF pr(th.left() + 9, th.top() + 8, pw, 14);
+                QLinearGradient g(pr.topLeft(), pr.bottomLeft());
+                g.setColorAt(0, QColor(236, 204, 126));
+                g.setColorAt(0.5, QColor(201, 162, 74));
+                g.setColorAt(1, QColor(150, 112, 44));
+                p.setBrush(g);
+                p.setPen(QPen(QColor(110, 80, 30), 0.8));
+                p.drawRoundedRect(pr, 2, 2);
+                p.setFont(pf);
+                p.setPen(QColor(58, 36, 14));
+                p.drawText(pr, Qt::AlignCenter, plate);
+                p.restore();
+            }
+            if (hasFocus() && i == m_kb) {
+                // foco do teclado: anel tracejado por fora, visível pra quem enxerga pouco
+                p.setPen(QPen(accent, 2, Qt::DashLine));
+                p.drawRoundedRect(th.adjusted(-4, -4, 4, 4), 9, 9);
+            }
             if (sel) {
                 p.setPen(QPen(accent, 2));
                 p.drawRoundedRect(th.adjusted(-1, -1, 1, 1), 7, 7);
@@ -341,9 +473,11 @@ protected:
             QString name = t.name;
             if (!cfg.dayThemeId.isEmpty() && cfg.dayThemeId == t.id) name += QStringLiteral(" ☀");
             if (!cfg.nightThemeId.isEmpty() && cfg.nightThemeId == t.id) name += QStringLiteral(" ☽");
-            const QFont nf = px(11, sel ? QFont::DemiBold : QFont::Normal);
+            const bool special = isSpecial(t);
+            const QFont nf = special ? specialTitleFont(t, 13) : px(11, sel ? QFont::DemiBold : QFont::Normal);
             p.setFont(nf);
-            p.setPen((hover || sel) ? c(Theme::textBright()) : c(Theme::textMuted()));
+            if (special) p.setPen((hover || sel) ? kSpecialGoldLight : kSpecialGold);
+            else p.setPen((hover || sel) ? c(Theme::textBright()) : c(Theme::textMuted()));
             p.drawText(nr, Qt::AlignLeft | Qt::AlignVCenter,
                        QFontMetricsF(nf).elidedText(name, Qt::ElideRight, nr.width()));
         }
@@ -389,6 +523,53 @@ protected:
         if (onClick) onClick(id);
     }
 
+    void keyPressEvent(QKeyEvent* e) override
+    {
+        const int n = count();
+        if (n == 0) { QWidget::keyPressEvent(e); return; }
+        const int c0 = cols();
+        int k = m_kb < 0 ? 0 : m_kb;
+        switch (e->key()) {
+        case Qt::Key_Right: k = m_kb < 0 ? 0 : qMin(n - 1, k + 1); break;
+        case Qt::Key_Left: k = qMax(0, k - 1); break;
+        case Qt::Key_Down: k = m_kb < 0 ? 0 : qMin(n - 1, k + c0); break;
+        case Qt::Key_Up: k = qMax(0, k - c0); break;
+        case Qt::Key_Home: k = 0; break;
+        case Qt::Key_End: k = n - 1; break;
+        case Qt::Key_PageDown: k = qMin(n - 1, k + c0 * 3); break;
+        case Qt::Key_PageUp: k = qMax(0, k - c0 * 3); break;
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+            if (m_kb >= 0) activate(m_kb, true);
+            return;
+        case Qt::Key_Space:
+            if (m_kb >= 0) activate(m_kb, false);
+            return;
+        case Qt::Key_F:
+            if (m_kb >= 0 && !(m_newTile && m_kb == 0) && onFavorite) { onFavorite(idAt(m_kb)); update(); }
+            return;
+        default:
+            QWidget::keyPressEvent(e);
+            return;
+        }
+        moveKb(k);
+    }
+    void focusInEvent(QFocusEvent* e) override
+    {
+        QWidget::focusInEvent(e);
+        if (m_kb < 0 && count() > 0) {
+            int k = 0;
+            for (int i = 0; i < count(); ++i) if (!m_selected.isEmpty() && idAt(i) == m_selected) k = i;
+            m_kb = k;
+        }
+        if (m_kb >= 0) { update(cell(m_kb).adjusted(-8, -8, 8, 8).toAlignedRect()); A11y::itemFocused(this, m_kb); }
+    }
+    void focusOutEvent(QFocusEvent* e) override
+    {
+        QWidget::focusOutEvent(e);
+        if (m_kb >= 0) update(cell(m_kb).adjusted(-8, -8, 8, 8).toAlignedRect());
+    }
+
     void mouseDoubleClickEvent(QMouseEvent* e) override
     {
         if (e->button() != Qt::LeftButton) return;
@@ -403,6 +584,37 @@ private:
     static constexpr qreal kPad = 14, kGapX = 12, kGapY = 16, kNameGap = 6, kNameH = 16;
 
     int count() const { return m_themes.size() + (m_newTile ? 1 : 0); }
+    const Theme::MiraTheme* themeAt(int i) const
+    {
+        if (m_newTile) { if (i == 0) return nullptr; --i; }
+        return (i >= 0 && i < m_themes.size()) ? &m_themes.at(i) : nullptr;
+    }
+    // apply = Enter / ativar (aplica o tema); senão só escolhe e mostra ao lado
+    void activate(int i, bool apply)
+    {
+        if (m_newTile && i == 0) { if (onNew) onNew(); return; }
+        const QString id = idAt(i);
+        if (id.isEmpty()) return;
+        if (apply) { if (onDoubleClick) onDoubleClick(id); }
+        else if (onClick) onClick(id);
+    }
+    void moveKb(int k)
+    {
+        if (k == m_kb) return;
+        const int old = m_kb;
+        m_kb = k;
+        if (old >= 0) update(cell(old).adjusted(-8, -8, 8, 8).toAlignedRect());
+        update(cell(k).adjusted(-8, -8, 8, 8).toAlignedRect());
+        // a grade mora numa QScrollArea: traz o cartão pra vista
+        for (QWidget* p = parentWidget(); p; p = p->parentWidget())
+            if (auto* sa = qobject_cast<QScrollArea*>(p)) {
+                const QRectF r = cell(k);
+                sa->ensureVisible(int(r.center().x()), int(r.center().y()), int(r.width() / 2) + 8, int(r.height() / 2) + 12);
+                break;
+            }
+        if (!(m_newTile && k == 0) && onClick) onClick(idAt(k));   // mostra o tema ao lado
+        A11y::itemFocused(this, k);
+    }
     int cols() const { return qMax(3, int((width() - kPad * 2 + kGapX) / (150 + kGapX))); }
     qreal cardW() const { const int n = cols(); return (width() - kPad * 2 - (n - 1) * kGapX) / n; }
     qreal thumbH() const { return cardW() * 86.0 / 140.0; }
@@ -445,6 +657,7 @@ private:
     QString m_empty;
     QString m_selected;
     int m_hover = -1;
+    int m_kb = -1;   // foco do teclado
 };
 
 // ------------------------------------------------------------------ prévia
@@ -574,8 +787,11 @@ private:
             // Enquanto a foto grande carrega, a pequena da grade segura a prévia.
             if (bg.isNull()) bg = ImageCache::instance()->get(t.backgroundImage, ImageCache::kThumbCap);
         }
-        const QString key = QStringLiteral("%1|%2|%3x%4@%5|%6").arg(fp).arg(m_scene).arg(width()).arg(height())
-                                .arg(dpr).arg(bg.cacheKey());
+        QString key = QStringLiteral("%1|%2|%3x%4@%5|%6").arg(fp).arg(m_scene).arg(width()).arg(height())
+                          .arg(dpr).arg(bg.cacheKey());
+        // O Typist muda de cara no Personalizar sem mudar de tema: o visual
+        // dele entra na chave, senão a prévia ficava com a máquina antiga.
+        if (t.id == Typist::kThemeId) key += QLatin1Char('|') + Typist::lookKey();
         const auto it = m_cache.constFind(key);
         if (it != m_cache.constEnd()) return it.value();
         QPixmap pm(QSize(qCeil(width() * dpr), qCeil(height() * dpr)));
@@ -699,13 +915,29 @@ public:
         setAttribute(Qt::WA_Hover);
     }
     std::function<void()> onClick;
+    // Com links (o cartão do Penina Typist leva o YouTube e o Instagram dela), o clique vai pro link
+    // e o cartão não abre foto.
+    void setLinks(bool on)
+    {
+        m_links = on;
+        setOpenExternalLinks(on);
+        setTextInteractionFlags(on ? Qt::LinksAccessibleByMouse : Qt::NoTextInteraction);
+    }
 
 protected:
-    void mousePressEvent(QMouseEvent* e) override { e->accept(); }
+    void mousePressEvent(QMouseEvent* e) override
+    {
+        if (m_links) { QLabel::mousePressEvent(e); return; }
+        e->accept();
+    }
     void mouseReleaseEvent(QMouseEvent* e) override
     {
+        if (m_links) { QLabel::mouseReleaseEvent(e); return; }
         if (e->button() == Qt::LeftButton && rect().contains(e->position().toPoint()) && onClick) onClick();
     }
+
+private:
+    bool m_links = false;
 };
 
 // A foto do gato por cima do painel: fundo escurecido, cartão com a foto e o
@@ -946,6 +1178,7 @@ QWidget* ThemesPanel::buildRail()
         { QStringLiteral("colorful"),   tr("Coloridos"),  RailItem::None },
         { QStringLiteral("estampados"), tr("Estampados"), RailItem::None },
         { QStringLiteral("animados"),   tr("Animados"),   RailItem::None },
+        { QStringLiteral("especiais"),  tr("Especiais"),  RailItem::None },
     };
     auto add = [&](const Item& it) {
         auto* b = new RailItem(it.label, it.glyph, rail);
@@ -1288,6 +1521,9 @@ QWidget* ThemesPanel::buildSide()
     });
     nameRow->addWidget(m_favButton);
     lay->addLayout(nameRow);
+    m_specialOrnament = new SpecialOrnament(side);
+    m_specialOrnament->hide();
+    lay->addWidget(m_specialOrnament);
     // Crédito de quem fez o tema (contribuições de fábrica e temas importados).
     m_authorLabel = new QLabel(side);
     m_authorLabel->setObjectName(QStringLiteral("themeAuthor"));
@@ -1357,6 +1593,7 @@ QWidget* ThemesPanel::buildSide()
     sim->addWidget(m_similar);
     lay->addWidget(m_similarWrap);
     lay->addWidget(buildAnimSection(side));
+    lay->addWidget(buildTypistSection(side));
 
     lay->addStretch(1);
 
@@ -1502,7 +1739,7 @@ void ThemesPanel::rebuildGrid()
         // Em "Todos", as recomendações de todas as categorias vêm primeiro, na ordem
         // das categorias no trilho e, dentro de cada uma, na ordem da lista.
         if (m_view == QLatin1String("all")) {
-            static const char* order[] = { "light", "warm", "dark", "colorful", "estampados", "animados" };
+            static const char* order[] = { "light", "warm", "dark", "colorful", "estampados", "animados", "especiais" };
             QHash<QString, int> rank;
             for (const char* cat : order)
                 for (const QString& id : recommended().value(QString::fromLatin1(cat)))
@@ -1587,6 +1824,17 @@ void ThemesPanel::refreshSide()
                              .arg(cur.name.toHtmlEscaped(), shown->name.toHtmlEscaped(), Theme::subtleBorder()));
 
     m_nameLabel->setText(shown->name);
+    // Theme Especial: o nome na fonte do tema, dourado, com o adorno embaixo.
+    {
+        const bool special = isSpecial(*shown);
+        QFont nf(QStringLiteral("Lora"));
+        nf.setPixelSize(19);
+        nf.setWeight(QFont::DemiBold);
+        m_nameLabel->setFont(special ? specialTitleFont(*shown, 24) : nf);
+        m_nameLabel->setStyleSheet(special ? QStringLiteral("color: %1;").arg(kSpecialGoldLight.name()) : QString());
+        static_cast<SpecialOrnament*>(m_specialOrnament)->setNumber(qMax(1, specialNumber(shown->id)));
+        m_specialOrnament->setVisible(special);
+    }
     // Créditos embaixo do nome: quem fez o tema, quem fotografou o fundo e a
     // descrição. Cada um só aparece quando existe.
     QStringList credits;
@@ -1627,8 +1875,25 @@ void ThemesPanel::refreshSide()
         m_loreCard->setText(tr("Esse theme tem apenas fins estéticos e não busca incentivar o fumo. "
                                "Cigarro causa câncer e outros problemas de saúde. No Brasil, você não "
                                "está sozinho. Para obter ajuda, ligue: 136"));
-    m_loreCard->setCursor(redemption || johnMary ? Qt::ArrowCursor : Qt::PointingHandCursor);
-    m_loreCard->setVisible(shown->id == QLatin1String("tifu") || shown->id == QLatin1String("tommy") || redemption || johnMary);
+    // Penina Typist (era Penina Typist; renomeado em 09/12/2026): o recorde de downloads e o
+    // agradecimento à Penina Baltrusch, que fez o reel que trouxe a maior parte deles. Texto do Pe; ela
+    // autorizou o nome e os links. Não abre foto: o clique vai pros links.
+    const bool typist = shown->id == Typist::kThemeId;
+    m_loreCard->setLinks(typist);
+    if (typist) {
+        const QString a = QStringLiteral("<a href=\"%1\" style=\"color:%2; text-decoration:none;\">%3</a>");
+        const QString yt = a.arg(QStringLiteral("https://www.youtube.com/@peninabaltrusch"), Theme::accentDefault(),
+                                 QStringLiteral("youtube.com/@peninabaltrusch"));
+        const QString ig = a.arg(QStringLiteral("https://www.instagram.com/peninabaltrusch/"), Theme::accentDefault(),
+                                 QStringLiteral("@peninabaltrusch"));
+        m_loreCard->setText(tr("Theme celebrativo! Feito para comemorar o maior número de downloads da história do Qenna.<br>"
+                               "Mas também um Theme de agradecimento à Penina! Ela foi praticamente a responsável por isso acontecer.<br><br>"
+                               "A Penina é dona do canal Ficção Em Foco, que tem um conteúdo ABSURDO DE BOM. Dicas de escrita, "
+                               "narrativa e até de publicação. ASSISTAM! Ela é incrível.<br>YouTube: %1<br>Instagram: %2<br><br>"
+                               "Obrigado, Penina! Obrigado a todos!<br>VIDA LONGA AO QENNA!").arg(yt, ig));
+    }
+    m_loreCard->setCursor(redemption || johnMary || typist ? Qt::ArrowCursor : Qt::PointingHandCursor);
+    m_loreCard->setVisible(shown->id == QLatin1String("tifu") || shown->id == QLatin1String("tommy") || redemption || johnMary || typist);
     const bool fav = mgr->isFavorite(shown->id);
     m_favButton->setStyleSheet(QStringLiteral("QToolButton#favBtn { color: %1; }")
                                    .arg(fav ? kFav.name() : Theme::textMuted()));
@@ -2372,6 +2637,276 @@ QWidget* ThemesPanel::buildAnimSection(QWidget* side)
     return m_animWrap;
 }
 
+// ---------------------------------------------------------------- Themes Especiais: Penina Typist
+
+namespace {
+
+// Bolinha de cor do Personalizar do Typist. "custom" = a última, que abre o
+// seletor de cor (e mostra a cor escolhida quando ela não é de nenhuma amostra).
+class TypSwatch : public QAbstractButton {
+public:
+    TypSwatch(const QString& value, const QColor& color, bool custom, QWidget* parent)
+        : QAbstractButton(parent), m_value(value), m_color(color), m_custom(custom)
+    {
+        setCheckable(true);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+        setFixedSize(24, 24);
+    }
+    QString value() const { return m_value; }
+    void setColor(const QColor& c) { m_color = c; update(); }
+    bool isCustom() const { return m_custom; }
+    QSize sizeHint() const override { return QSize(24, 24); }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF r = QRectF(rect()).adjusted(3.5, 3.5, -3.5, -3.5);
+        const QColor ring = QColor(Theme::selectionRing());
+        const QColor muted = QColor(Theme::textMuted());
+        if (m_custom && !m_color.isValid()) {
+            // ainda sem cor: um círculo tracejado com um +
+            QPen pn(muted, 1.2, Qt::DashLine);
+            p.setPen(pn);
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(r);
+            p.setPen(QPen(muted, 1.4, Qt::SolidLine, Qt::RoundCap));
+            const QPointF c = r.center();
+            p.drawLine(c + QPointF(-3.5, 0), c + QPointF(3.5, 0));
+            p.drawLine(c + QPointF(0, -3.5), c + QPointF(0, 3.5));
+        } else {
+            p.setPen(QPen(QColor(0, 0, 0, 70), 1));
+            p.setBrush(m_color);
+            p.drawEllipse(r);
+            if (m_custom) {
+                // a escolhida à mão leva um + pequeno no canto
+                p.setPen(QPen(m_color.lightnessF() > 0.55 ? QColor(0, 0, 0, 150) : QColor(255, 255, 255, 200), 1.2, Qt::SolidLine, Qt::RoundCap));
+                const QPointF c = r.center();
+                p.drawLine(c + QPointF(-2.5, 0), c + QPointF(2.5, 0));
+                p.drawLine(c + QPointF(0, -2.5), c + QPointF(0, 2.5));
+            }
+        }
+        if (isChecked() || underMouse()) {
+            QColor rc = ring;
+            if (!isChecked()) rc.setAlphaF(0.45);
+            p.setPen(QPen(rc, 1.6));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(QRectF(rect()).adjusted(1, 1, -1, -1));
+        }
+    }
+    void enterEvent(QEnterEvent* e) override { QAbstractButton::enterEvent(e); update(); }
+    void leaveEvent(QEvent* e) override { QAbstractButton::leaveEvent(e); update(); }
+
+private:
+    QString m_value;
+    QColor m_color;
+    bool m_custom = false;
+};
+
+} // namespace
+
+QWidget* ThemesPanel::buildTypistSection(QWidget* side)
+{
+    m_typistWrap = new QWidget(side);
+    m_typistWrap->setObjectName(QStringLiteral("animWrap"));
+    auto* v = new QVBoxLayout(m_typistWrap);
+    v->setContentsMargins(0, 4, 0, 0);
+    v->setSpacing(6);
+    v->addWidget(sectionHead(tr("Mesa e máquina"), m_typistWrap));
+
+    auto key = [this](const QString& text) {
+        auto* l = new QLabel(text, m_typistWrap);
+        l->setObjectName(QStringLiteral("animKey"));
+        return l;
+    };
+    auto edit = [](const std::function<void(Typist::Look&)>& change) {
+        Typist::Look l = Typist::look();
+        change(l);
+        Typist::setLook(l);
+    };
+    // Uma fileira de bolinhas: as amostras e, no fim, a cor escolhida à mão.
+    auto swatches = [this, edit](const QList<Typist::Preset>& presets, QList<QAbstractButton*>& out,
+                                 const std::function<void(Typist::Look&, const QString&)>& apply,
+                                 const std::function<QString()>& current, const QString& pickTitle) {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(2);
+        for (const Typist::Preset& pr : presets) {
+            auto* b = new TypSwatch(pr.id, QColor(pr.color), false, m_typistWrap);
+            b->setToolTip(pr.name);
+            const QString val = pr.id;
+            connect(b, &QAbstractButton::clicked, this, [edit, apply, val]() { edit([&](Typist::Look& l) { apply(l, val); }); });
+            out.append(b);
+            row->addWidget(b);
+        }
+        auto* custom = new TypSwatch(QString(), QColor(), true, m_typistWrap);
+        custom->setToolTip(tr("Escolher outra cor"));
+        connect(custom, &QAbstractButton::clicked, this, [this, edit, apply, current, pickTitle]() {
+            const QString cur = current();
+            const QColor start = cur.startsWith(QLatin1Char('#')) ? QColor(cur) : QColor(QStringLiteral("#806040"));
+            const QColor c = QColorDialog::getColor(start, this, pickTitle);
+            if (c.isValid()) edit([&](Typist::Look& l) { apply(l, c.name()); });
+            refreshTypist();
+        });
+        out.append(custom);
+        row->addWidget(custom);
+        row->addStretch(1);
+        return row;
+    };
+    auto chips = [this, edit](const QList<QPair<QString, QString>>& items, QList<QPushButton*>& out,
+                              const std::function<void(Typist::Look&, const QString&)>& apply) {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(6);
+        for (const auto& it : items) {
+            auto* b = new QPushButton(it.second, m_typistWrap);
+            b->setObjectName(QStringLiteral("themeFilterChip"));
+            b->setCheckable(true);
+            b->setCursor(Qt::PointingHandCursor);
+            b->setFocusPolicy(Qt::NoFocus);
+            b->setProperty("typValue", it.first);
+            const QString val = it.first;
+            connect(b, &QPushButton::clicked, this, [edit, apply, val]() { edit([&](Typist::Look& l) { apply(l, val); }); });
+            out.append(b);
+            row->addWidget(b);
+        }
+        row->addStretch(1);
+        return row;
+    };
+
+    m_typMachineKey = key(QString());
+    v->addWidget(m_typMachineKey);
+    v->addLayout(swatches(Typist::machinePresets(), m_typMachine, [](Typist::Look& l, const QString& c) {
+        for (const Typist::Preset& p : Typist::machinePresets()) if (p.id == c) { l.machine = p.color; return; }
+        l.machine = c;
+    }, [] { return Typist::look().machine; }, tr("Cor da máquina")));
+
+    m_typPaperKey = key(QString());
+    v->addWidget(m_typPaperKey);
+    v->addLayout(swatches(Typist::paperPresets(), m_typPaper, [](Typist::Look& l, const QString& c) {
+        for (const Typist::Preset& p : Typist::paperPresets()) if (p.id == c) { l.paper = p.color; return; }
+        l.paper = c;
+    }, [] { return Typist::look().paper; }, tr("Cor da folha")));
+
+    m_typDeskKey = key(QString());
+    v->addWidget(m_typDeskKey);
+    v->addLayout(swatches(Typist::deskPresets(), m_typDesk, [](Typist::Look& l, const QString& c) { l.desk = c; },
+                          [] { return Typist::look().desk; }, tr("Cor da mesa")));
+
+    v->addWidget(key(tr("Janela")));
+    v->addLayout(chips({ { QStringLiteral("none"), tr("Nenhuma") }, { QStringLiteral("night"), tr("Noite") },
+                         { QStringLiteral("rain"), tr("Chuva") }, { QStringLiteral("day"), tr("Dia") } },
+                       m_typWindow, [](Typist::Look& l, const QString& v) { l.window = v; }));
+
+    v->addWidget(key(tr("Parede")));
+    v->addLayout(chips({ { QStringLiteral("plaster"), tr("Reboco") }, { QStringLiteral("green"), tr("Verde") },
+                         { QStringLiteral("panel"), tr("Lambri") }, { QStringLiteral("brick"), tr("Tijolo") } },
+                       m_typWall, [](Typist::Look& l, const QString& v) { l.wall = v; }));
+
+    v->addWidget(key(tr("Caixilho da janela")));
+    v->addLayout(chips({ { QStringLiteral("wood"), tr("Madeira") }, { QStringLiteral("paint"), tr("Pintado") } },
+                       m_typFrame, [](Typist::Look& l, const QString& v) { l.frame = v; }));
+
+    m_typJitter = new QCheckBox(tr("Letras tortinhas (como numa máquina de verdade)"), m_typistWrap);
+    m_typJitter->setCursor(Qt::PointingHandCursor);
+    m_typJitter->setToolTip(tr("Cada letra sai um pouco mais alta ou mais baixa, com a tinta variando. Desligado, o texto sai retinho, como no editor."));
+    connect(m_typJitter, &QCheckBox::toggled, this, [edit](bool on) { edit([&](Typist::Look& l) { l.jitter = on; }); });
+    v->addWidget(m_typJitter);
+
+    auto* soundRow = new QHBoxLayout;
+    soundRow->setSpacing(10);
+    m_typSound = new QCheckBox(tr("Som da máquina"), m_typistWrap);
+    m_typSound->setCursor(Qt::PointingHandCursor);
+    connect(m_typSound, &QCheckBox::toggled, this, [edit](bool on) { edit([&](Typist::Look& l) { l.sound = on; }); });
+    m_typVolume = new QSlider(Qt::Horizontal, m_typistWrap);
+    m_typVolume->setRange(0, 100);
+    m_typVolume->setCursor(Qt::PointingHandCursor);
+    m_typVolume->setToolTip(tr("Volume"));
+    m_typVolume->setFixedWidth(110);
+    connect(m_typVolume, &QSlider::valueChanged, this, [edit](int val) { edit([&](Typist::Look& l) { l.volume = val; }); });
+    soundRow->addWidget(m_typSound);
+    soundRow->addWidget(m_typVolume);
+    soundRow->addStretch(1);
+    v->addLayout(soundRow);
+
+    v->addWidget(key(tr("Quem anda a cada letra")));
+    v->addLayout(chips({ { QStringLiteral("paper"), tr("A folha") }, { QStringLiteral("machine"), tr("A máquina") }, { QStringLiteral("head"), tr("Só a fita") } },
+                       m_typMode, [](Typist::Look& l, const QString& v) { l.mode = v; }));
+
+    v->addWidget(key(tr("Abaixar a máquina quando parar de escrever")));
+    v->addLayout(chips({ { QStringLiteral("0"), tr("Nunca") }, { QStringLiteral("3"), tr("Depois de 3 s") }, { QStringLiteral("6"), tr("Depois de 6 s") } },
+                       m_typIdle, [](Typist::Look& l, const QString& v) { l.idle = v.toInt(); }));
+
+    m_typReset = new QPushButton(tr("Voltar ao padrão do tema"), m_typistWrap);
+    m_typReset->setObjectName(QStringLiteral("linkBtn"));
+    m_typReset->setCursor(Qt::PointingHandCursor);
+    connect(m_typReset, &QPushButton::clicked, this, []() { Typist::resetLook(); });
+    auto* resetRow = new QHBoxLayout;
+    resetRow->setContentsMargins(-8, 0, 0, 0);
+    resetRow->addWidget(m_typReset);
+    resetRow->addStretch(1);
+    v->addLayout(resetRow);
+
+    connect(Typist::Notifier::instance(), &Typist::Notifier::lookChanged, this, [this]() {
+        refreshTypist();
+        if (m_grid) m_grid->update();
+        // A prévia guarda uma cópia do tema: a cor da folha nova só chega
+        // entregando o tema de novo (o Personalizar não troca de tema).
+        if (m_preview && m_zoomPreview) {
+            const Theme::MiraTheme& cur = Theme::Manager::instance()->current();
+            const Theme::MiraTheme* shown = themeById(shownId());
+            if (!shown) shown = &cur;
+            m_preview->setThemes(cur, *shown);
+            m_zoomPreview->setThemes(cur, *shown);
+        }
+        if (m_preview) m_preview->update();
+        if (m_zoomPreview) m_zoomPreview->update();
+    });
+    m_typistWrap->hide();
+    return m_typistWrap;
+}
+
+void ThemesPanel::refreshTypist()
+{
+    if (!m_typistWrap) return;
+    const Typist::Look l = Typist::look();
+    // amostras: marca a da vez; sem amostra igual, a bolinha do fim mostra a cor escolhida
+    auto mark = [](QList<QAbstractButton*>& list, const QList<Typist::Preset>& presets, const QString& value, bool byId) {
+        bool found = false;
+        for (QAbstractButton* b : list) {
+            auto* sw = static_cast<TypSwatch*>(b);
+            if (sw->isCustom()) continue;
+            QString cmp;
+            for (const Typist::Preset& p : presets) if (p.id == sw->value()) cmp = byId ? p.id : p.color;
+            const bool on = cmp.compare(value, Qt::CaseInsensitive) == 0;
+            sw->setChecked(on);
+            found = found || on;
+        }
+        auto* custom = static_cast<TypSwatch*>(list.last());
+        custom->setChecked(!found);
+        custom->setColor(found ? QColor() : QColor(value));
+    };
+    mark(m_typMachine, Typist::machinePresets(), l.machine, false);
+    mark(m_typPaper, Typist::paperPresets(), l.paper, false);
+    mark(m_typDesk, Typist::deskPresets(), l.desk, true);
+    m_typMachineKey->setText(tr("Máquina: %1").arg(Typist::presetName(Typist::machinePresets(), l.machine)));
+    m_typPaperKey->setText(tr("Folha: %1").arg(Typist::presetName(Typist::paperPresets(), l.paper)));
+    m_typDeskKey->setText(tr("Mesa: %1").arg(Typist::presetName(Typist::deskPresets(), l.desk)));
+    for (QPushButton* b : m_typWindow) b->setChecked(b->property("typValue").toString() == l.window);
+    for (QPushButton* b : m_typWall) b->setChecked(b->property("typValue").toString() == l.wall);
+    for (QPushButton* b : m_typFrame) b->setChecked(b->property("typValue").toString() == l.frame);
+    for (QPushButton* b : m_typMode) b->setChecked(b->property("typValue").toString() == l.mode);
+    for (QPushButton* b : m_typIdle) b->setChecked(b->property("typValue").toString().toInt() == l.idle);
+    {
+        const QSignalBlocker b1(m_typJitter), b2(m_typSound), b3(m_typVolume);
+        m_typJitter->setChecked(l.jitter);
+        m_typSound->setChecked(l.sound);
+        m_typVolume->setValue(l.volume);
+    }
+    m_typVolume->setEnabled(l.sound);
+    m_typReset->setVisible(l != Typist::Look());
+}
+
 void ThemesPanel::editAnim(const std::function<void(AnimBg::Config&)>& change)
 {
     const Theme::MiraTheme* t = themeById(shownId());
@@ -2386,11 +2921,14 @@ void ThemesPanel::refreshAnim()
 {
     if (!m_animWrap) return;
     const Theme::MiraTheme* t = themeById(shownId());
-    const bool anim = t && !t->animScene.isEmpty();
+    const bool typist = t && t->animScene == Typist::kScene;
+    const bool anim = t && !t->animScene.isEmpty() && !typist;
     m_animWrap->setVisible(anim);
-    if (m_similarWrap) m_similarWrap->setVisible(!anim);
+    if (m_typistWrap) m_typistWrap->setVisible(typist);
+    if (m_similarWrap) m_similarWrap->setVisible(!anim && !typist);
+    if (typist) refreshTypist();
     // A prévia compara o tema em uso com o mostrado: anda se algum dos dois for Animado.
-    const bool showing = anim || !Theme::Manager::instance()->current().animScene.isEmpty();
+    const bool showing = anim || typist || !Theme::Manager::instance()->current().animScene.isEmpty();
     if (showing && isVisible()) { if (!m_animTimer->isActive()) m_animTimer->start(); }
     else m_animTimer->stop();
     if (!anim) return;

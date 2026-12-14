@@ -1,4 +1,5 @@
 #include "TimelinePanel.h"
+#include "OnboardingTour.h"
 #include "ColorPopover.h"
 
 #include "CrashLogger.h"
@@ -24,6 +25,7 @@
 #include <QPainterPath>
 #include <QPropertyAnimation>
 #include <QShowEvent>
+#include <QHideEvent>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QTimer>
@@ -1952,6 +1954,15 @@ void TimelinePanel::showEvent(QShowEvent* e)
     } else {
         refreshNewUi();
     }
+    maybeStartTips();
+}
+
+void TimelinePanel::hideEvent(QHideEvent* e)
+{
+    // Fechou a Timeline no meio das dicas: elas saem sem contar como vistas
+    // (voltam na próxima vez). Minimizar não conta.
+    if (!e->spontaneous() && m_tips) delete m_tips.data();
+    QWidget::hideEvent(e);
 }
 
 void TimelinePanel::onExportEventAsDoc(const TimelineEvent& event)
@@ -2314,6 +2325,7 @@ void TimelinePanel::buildNewUi(QWidget* body)
     add->setCursor(Qt::PointingHandCursor);
     add->setToolTip(tr("Novo evento (vai para \"Soltos\" até você arrastá-lo para uma linha)"));
     add->setFixedHeight(28);
+    m_addBtn = add;
     top->addSpacing(4);
     top->addWidget(add);
     connect(add, &QPushButton::clicked, this, [this]() {
@@ -2335,6 +2347,15 @@ void TimelinePanel::buildNewUi(QWidget* body)
     m_moreBtn->setMenu(new QMenu(m_moreBtn));
     connect(m_moreBtn->menu(), &QMenu::aboutToShow, this, &TimelinePanel::rebuildNewMenus);
     top->addWidget(m_moreBtn);
+
+    auto* tipsBtn = new QToolButton(m_newTop);
+    tipsBtn->setObjectName(QStringLiteral("tlIconBtn"));
+    tipsBtn->setText(QStringLiteral("?"));
+    tipsBtn->setFixedSize(28, 28);
+    tipsBtn->setCursor(Qt::PointingHandCursor);
+    tipsBtn->setToolTip(tr("Passo a passo da Linha do Tempo"));
+    top->addWidget(tipsBtn);
+    connect(tipsBtn, &QToolButton::clicked, this, &TimelinePanel::tipsRequested);
 
     auto* close = new QToolButton(m_newTop);
     close->setObjectName(QStringLiteral("tlIconBtn"));
@@ -2618,9 +2639,13 @@ void TimelinePanel::applyNewTheme()
     m_searchBtn->setIcon(QIcon(tlIcon(QStringLiteral("search"), pal.dim)));
     m_moreBtn->setIcon(QIcon(tlIcon(QStringLiteral("dots"), pal.dim)));
     m_msBtn->setIcon(QIcon(tlIcon(QStringLiteral("chevron"), pal.ink)));
-    for (auto* b : m_newTop->findChildren<QToolButton*>(QStringLiteral("tlIconBtn")))
+    for (auto* b : m_newTop->findChildren<QToolButton*>(QStringLiteral("tlIconBtn"))) {
         if (b->property("iconKind").toString() == QLatin1String("close"))
             b->setIcon(QIcon(tlIcon(QStringLiteral("close"), pal.dim)));
+        if (b->text() == QLatin1String("?"))   // o passo a passo: texto, na cor dos ícones
+            b->setStyleSheet(QStringLiteral("QToolButton { color: %1; font-size: 13px; font-weight: 600; }"
+                                            "QToolButton:hover { color: %2; }").arg(pal.dim.name(), pal.bright.name()));
+    }
     if (auto* add = m_newTop->findChild<QPushButton*>(QStringLiteral("tlAddBtn")))
         add->setIcon(QIcon(tlIcon(QStringLiteral("plus"), pal.app)));
     refreshNewChips();
@@ -2988,12 +3013,15 @@ void TimelinePanel::setFillOpen(bool open)
         m_fill->commitPending();
         m_tracks->setFillHighlight(-1, 1);
     }
+    const bool was = fillOpen();
     const int target = open ? TimelineFillPanel::kWidth : 0;
     m_fillAnim->stop();
     m_fillAnim->setStartValue(m_fillHolder->width());
     m_fillAnim->setEndValue(target);
     m_fillAnim->start();
     refreshNoDateButton();
+    if (open && !was) tipsFillOpened();
+    else if (!open && was) tipsFillClosed();
 }
 
 void TimelinePanel::applyFill(const QString& colKey, bool chapterLevel, bool summary, const QString& text)
@@ -3581,4 +3609,19 @@ void TimelinePanel::openLaneColor(const QString& laneId, const QPoint& globalPos
         refreshNewUi();
     });
     pop->popupAt(globalPos);
+}
+
+// Criador de Mundos 3.0: o calendário do mundo cria o evento aqui (fonte única).
+QString TimelinePanel::promptWorldEvent(const QString& marker)
+{
+    TimelineEventPopup dlg(m_timelines, m_projectModel, m_territorioStore, this);
+    dlg.setDocTextResolver(m_docTextResolver);
+    TimelineEvent seed;
+    seed.timeMarker = marker;
+    dlg.setEventData(seed);
+    if (dlg.exec() != QDialog::Accepted) return QString();
+    const QPointF c = m_view ? m_view->mapToScene(m_view->viewport()->rect().center()) : QPointF(0, 0);
+    TimelineEvent e = dlg.eventData();
+    e.origin = QStringLiteral("world");
+    return commitEvent(e, c);
 }

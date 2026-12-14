@@ -9,6 +9,7 @@
 #include "GlossaryStore.h"
 #include "IconUtils.h"
 #include "MarkerStore.h"
+#include "ColorVision.h"
 #include "NotesStore.h"
 #include "ProjectModel.h"
 #include "Theme.h"
@@ -684,7 +685,8 @@ QVector<PensarioPanel::PnItem> PensarioPanel::collectComments(bool applyToolFilt
             p.docKey = it.key();
             p.start = e.start;
             p.end = e.end;
-            p.color = e.color.isEmpty() ? QStringLiteral("#FFD54F") : e.color;
+            // a cor da tela (Visão de cores); o Pensário não grava a cor de volta
+            p.color = ColorVision::markerDisplay(QColor(e.color.isEmpty() ? QStringLiteral("#FFD54F") : e.color)).name();
             p.title = e.comment;
             p.quote = e.text;
             p.origin = originLabel(it.key(), e.sceneIndex);
@@ -1989,4 +1991,38 @@ void PensarioPanel::rebuildBoard() {
         m_boardLay->addWidget(col, 1);
     }
     m_boardLay->addWidget(arrow(QString(QChar(0x203A)), 1));
+}
+
+// Dicas do Pensário (Tutorial Lab 2): os cinco cadernos (no trilho, na doca,
+// nas divisórias ou nas abas, conforme o estilo), o gerador de nomes, a ordem
+// dos comentários, a lista e o botão de estilo.
+QList<QWidget*> PensarioPanel::tipParts(const QString& part) const
+{
+    QList<QWidget*> out;
+    if (part == QLatin1String("books") || part == QLatin1String("names")) {
+        const bool names = part == QLatin1String("names");
+        for (QWidget* host : { m_rail, m_dock, m_dividers }) {
+            if (!host || !host->isVisible()) continue;
+            for (QAbstractButton* b : host->findChildren<QAbstractButton*>()) {
+                const QVariant v = b->property("pnTab");
+                if (v.isValid() && b->isVisible() && (v.toInt() == int(Tab::Names)) == names) out << b;
+            }
+        }
+        if (out.isEmpty()) {
+            if (names) out << m_namesBtn;
+            else out << m_tabComments << m_tabNotes << m_tabMemories << m_tabDialogues << m_tabGlossary;
+        }
+    } else if (part == QLatin1String("sort")) out << m_sortBtn;
+    else if (part == QLatin1String("list")) out << m_stack;
+    else if (part == QLatin1String("style")) out << m_styleBtn;
+    out.removeAll(nullptr);
+    return out;
+}
+
+void PensarioPanel::tipShowComments()
+{
+    if (m_tab == Tab::Comments && !m_lensView) return;
+    m_lensView = false;
+    selectTab(Tab::Comments);
+    applyStyleLayout();
 }

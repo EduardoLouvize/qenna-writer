@@ -7,6 +7,7 @@
 
 #include "CarouselViewport.h"
 #include "EditorLayout.h"
+#include "AiGate.h"
 #include "IconUtils.h"
 #include "MiraPersonality.h"
 #include "SceneBreaks.h"
@@ -930,7 +931,7 @@ void TopToolbar::rebuildRibbonPages()
 
     auto put = [this](QBoxLayout* lay, QToolButton* b, int role, const QString& label, int tab) {
         if (!b) return;
-        if (m_rightBarButtons.contains(b)) return;   // mora na RightBar (fica no estacionamento)
+        if (parkedButton(b)) return;   // mora na RightBar ou é a IA sem chave (fica no estacionamento)
         styleRibbonButton(b, role, label);
         lay->addWidget(b, 0, role == Big ? Qt::AlignTop : Qt::AlignVCenter);
         m_ribbonTabOf.insert(b, tab);
@@ -991,6 +992,7 @@ void TopToolbar::rebuildRibbonPages()
                 put(a, m_ribbonScope, Small, QString(), tab);
                 put(b, lineHeightButton, Inline, QString(), tab);
                 put(b, indentButton, Small, QString(), tab);
+                put(b, m_dropCapButton, Small, QString(), tab);
                 b->addStretch(1);
                 put(group(tr("Página")), m_pageButton, Big, tr("Página"), tab);
                 put(group(tr("Inserir")), imageButton, Big, tr("Imagem"), tab);
@@ -1005,6 +1007,7 @@ void TopToolbar::rebuildRibbonPages()
                 put(g, alignButton, Inline, QString(), tab);
                 put(g, lineHeightButton, Inline, QString(), tab);
                 put(g, indentButton, Small, QString(), tab);
+                put(g, m_dropCapButton, Small, QString(), tab);
                 g = group(QString());
                 put(g, m_pageButton, Inline, tr("Página"), tab);
                 put(g, imageButton, Inline, tr("Imagem"), tab);
@@ -1024,14 +1027,18 @@ void TopToolbar::rebuildRibbonPages()
         } else if (tab == 2) {   // Mundo
             const int r = full ? Big : Inline;
             put(full ? group(tr("Criar")) : row, construtorButton, r, tr("Construtor"), tab);
-            put(full ? group(tr("Anotar")) : row, pensarioButton, r, tr("Pensário"), tab);
+            QBoxLayout* anotar = full ? group(tr("Anotar")) : row;
+            put(anotar, pensarioButton, r, tr("Pensário"), tab);
+            put(anotar, ganchosButton, r, tr("Ganchos"), tab);
             put(full ? group(tr("Consultar")) : row, refMenuButton, r, tr("Referência"), tab);
-            put(full ? group(tr("Conversar")) : row, miraButton, r, assistant, tab);
+            if (AiGate::enabled())   // sem chave, nem o grupo "Conversar" aparece
+                put(full ? group(tr("Conversar")) : row, miraButton, r, assistant, tab);
         } else {   // Ambiente
             const int r = full ? Big : Inline;
             QBoxLayout* g = group(tr("Modos"));
             put(g, readModeButton, r, tr("Editor focado"), tab);
             put(g, focusButton, r, tr("Modo foco"), tab);
+            put(g, m_typewriterButton, r, tr("Máquina de escrever"), tab);
             g = group(tr("Sons e avisos"));
             put(g, immersiveSoundButton, r, tr("Som imersivo"), tab);
             put(g, reminderButton, r, tr("Lembretes"), tab);
@@ -1280,6 +1287,60 @@ QRect TopToolbar::anchorRect(QToolButton* b) const
     if (QWidget* page = m_ribbonStack->currentWidget()) if (page->layout()) page->layout()->activate();
     if (m_ribbonCarousel) m_ribbonCarousel->ensureVisible(b, false);
     return QRect(b->mapToGlobal(QPoint(0, 0)), b->size());
+}
+
+namespace {
+QRect tourGlobalRect(const QWidget* w)
+{
+    if (!w || !w->isVisible() || w->width() < 2 || w->height() < 2) return QRect();
+    return QRect(w->mapToGlobal(QPoint(0, 0)), w->size());
+}
+}
+
+QRect TopToolbar::tourFileRect() const
+{
+    return ribbonActive() ? tourGlobalRect(m_ribbonFile) : QRect();
+}
+
+QRect TopToolbar::tourSwitcherRect() const
+{
+    if (!ribbonActive()) return QRect();
+    if (m_ribbonReelMode) return tourGlobalRect(m_ribbonReel);
+    QRect r;
+    for (QToolButton* t : m_ribbonTabs) r = r.united(tourGlobalRect(t));
+    return r;
+}
+
+QRect TopToolbar::tourPageRect() const
+{
+    if (!ribbonActive() || !m_ribbonStack || !m_ribbonCarousel) return QRect();
+    const QRect clip = tourGlobalRect(m_ribbonCarousel);
+    if (clip.isNull()) return QRect();
+    QRect r;
+    if (QWidget* page = m_ribbonStack->currentWidget()) {
+        for (QWidget* w : page->findChildren<QWidget*>()) {
+            if (!qobject_cast<QToolButton*>(w) && w != m_inlineFind) continue;
+            r = r.united(tourGlobalRect(w));
+        }
+    }
+    return r.intersected(clip);
+}
+
+QRect TopToolbar::tourCornerRect() const
+{
+    if (!ribbonActive()) return QRect();
+    return tourGlobalRect(m_ribbonSave).united(tourGlobalRect(m_ribbonModeBtn));
+}
+
+QString TopToolbar::ribbonTabName(int idx) const
+{
+    return (idx >= 0 && idx < m_ribbonTabs.size()) ? m_ribbonTabs.at(idx)->text() : QString();
+}
+
+bool TopToolbar::backstageOpen() const
+{
+    const auto* b = findChild<QWidget*>(QStringLiteral("ribbonBackstage"));
+    return b && b->isVisible();
 }
 
 void TopToolbar::showBackstage()

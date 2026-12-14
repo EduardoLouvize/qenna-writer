@@ -1,4 +1,5 @@
 #include "DrawerListPanel.h"
+#include "AiGate.h"
 #include "FlowLayout.h"
 #include "SheetDialogs.h"
 #include "DrawerViews.h"
@@ -365,6 +366,12 @@ DrawerListPanel::DrawerListPanel(ProjectModel* model, QWidget* parent)
     });
     headerLayout->addWidget(m_pinBtn);
 
+    m_tipsBtn = makeMiniBtn(QStringLiteral("?"), tr("Passo a passo da gaveta de personagens"));
+    m_tipsBtn->setFixedWidth(28);
+    m_tipsBtn->hide();   // só a gaveta de personagens tem passo a passo (openDrawer mostra)
+    connect(m_tipsBtn, &QToolButton::clicked, this, &DrawerListPanel::tipsRequested);
+    headerLayout->addWidget(m_tipsBtn);
+
     auto* btnClose = makeMiniBtn(QStringLiteral("×"), tr("Fechar"));
     btnClose->setFixedWidth(28);
     btnClose->setStyleSheet(miniIconBtnQss());
@@ -636,6 +643,7 @@ void DrawerListPanel::openDrawer(const QString& drawerKey, const QString& folder
         m_compareB.clear();
         applyStyleWidth();
     }
+    if (m_tipsBtn) m_tipsBtn->setVisible(currentDrawerIsCharacter());
     if (!folderId.isEmpty()) {
         m_currentFolderId = folderId;
     }
@@ -859,6 +867,7 @@ void DrawerListPanel::updateActionBar() {
     if (!m_createBtn) return;
     const QString accent = currentDrawerColor();
     m_createBtn->setText(QStringLiteral("  ") + createButtonLabel());
+    m_createBtn->setToolTip(tr("%1 (Ctrl+N)").arg(createButtonLabel()));
     m_createBtn->setIcon(QIcon(circlePlusPixmap(QColor(accent), 18)));
     m_createBtn->setStyleSheet(createButtonQss(accent));
     updateSizeButton();
@@ -1859,7 +1868,7 @@ void DrawerListPanel::showItemContextMenu(const QString& itemId, const QPoint& g
         });
     }
 
-    if (item->elementType == QStringLiteral("character")) {
+    if (item->elementType == QStringLiteral("character") && AiGate::enabled()) {   // IA só com chave
         auto* genImgAct = menu.addAction(tr("Gerar imagem do personagem…"));
         connect(genImgAct, &QAction::triggered, this, [this, drawerKey, itemId]() {
             emit generateCharacterImageRequested(drawerKey, itemId);

@@ -47,10 +47,14 @@ include(cmake/LibMyPaint.cmake)
 
 qt_add_executable(qenna-writer
     src/main.cpp
+    src/A11y.cpp
+    src/A11y.h
     src/PerfProbe.cpp
     src/CrashLogger.cpp
     src/CrashLogger.h
     src/MainWindow.cpp
+    src/MainWindowGanchos.cpp
+    src/MainWindowTour.cpp
     src/MainWindow.h
     src/ExportPanel.cpp
     src/ExportPanel.h
@@ -68,7 +72,11 @@ qt_add_executable(qenna-writer
     src/TopToolbarRibbon.cpp
     src/TopToolbarFind.cpp
     src/ThemeWelcome.cpp
+    src/OnboardingTour.cpp
+    src/LousaTips.cpp
+    src/MainWindowToolTips.cpp
     src/ThemeWelcome.h
+    src/OnboardingTour.h
     src/TopToolbar.h
     src/IconUtils.cpp
     src/IconUtils.h
@@ -150,6 +158,8 @@ qt_add_executable(qenna-writer
     src/MiraStyleStore.h
     src/MiraUserMemoryStore.cpp
     src/MiraUserMemoryStore.h
+    src/AiGate.cpp
+    src/AiGate.h
     src/MiraPersonalityDialog.cpp
     src/MiraPersonalityDialog.h
     src/ImageGalleryDialog.cpp
@@ -214,6 +224,9 @@ qt_add_executable(qenna-writer
     src/ProjectDrawerPanel.h
     src/OutlinePanel.cpp
     src/OutlinePanel.h
+    src/OutlineViews.cpp
+    src/OutlineTips.cpp
+    src/OutlineViews.h
     src/ChapterStatsDialog.cpp
     src/ChapterStatsDialog.h
     src/SceneUtils.cpp
@@ -286,6 +299,13 @@ qt_add_executable(qenna-writer
     src/AnimGenresB.cpp
     src/AnimOceanDrive.cpp
     src/AnimLeva9.cpp
+    src/Typist.cpp
+    src/Typist.h
+    src/TypistDesk.cpp
+    src/TypistOverlay.cpp
+    src/TypistOverlay.h
+    src/TypistSound.cpp
+    src/TypistSound.h
     src/BackgroundWidget.cpp
     src/BackgroundWidget.h
     src/ThemeEditorDialog.cpp
@@ -328,6 +348,16 @@ qt_add_executable(qenna-writer
     src/DialogueChemistry.h
     src/StatsPanel.cpp
     src/StatsPanel.h
+    src/StatsPartitura.cpp
+    src/StatsPartitura.h
+    src/GanchoStore.cpp
+    src/GanchoStore.h
+    src/GanchoPopup.cpp
+    src/GanchoPopup.h
+    src/GanchosPanel.cpp
+    src/GanchosPanel.h
+    src/GanchoFios.h
+    src/GanchoDueStepper.h
     src/HelpPanel.cpp
     src/HelpPanel.h
     src/GlossaryAddPopup.cpp
@@ -338,6 +368,38 @@ qt_add_executable(qenna-writer
     src/ConstrutorMentionAddPopup.h
     src/TerritorioStore.cpp
     src/TerritorioStore.h
+    src/WorldStore.cpp
+    src/WorldStore.h
+    src/WorldSchema.cpp
+    src/WorldSchema.h
+    src/WorldCatalog.cpp
+    src/WorldCatalog.h
+    src/CriadorWindow.cpp
+    src/CriadorMap.cpp
+    src/CriadorGalaxy.cpp
+    src/CriadorGalaxy.h
+    src/CriadorStrip.cpp
+    src/CriadorStripNear.cpp
+    src/CriadorStripTools.cpp
+    src/CriadorNearTools.cpp
+    src/CriadorNearTools.h
+    src/CriadorStrip.h
+    src/CriadorTree.cpp
+    src/CriadorTree.h
+    src/CriadorWindowGalaxy.cpp
+    src/CriadorWindow.h
+    src/CriadorMap.h
+    src/WorldArticles.cpp
+    src/WorldArticles.h
+    src/ArticlePane.cpp
+    src/ArticlePane.h
+    src/SystemKit.cpp
+    src/SystemKit.h
+    src/SystemRulesPane.cpp
+    src/SystemRulesPane.h
+    src/CriadorWindowSystems.cpp
+    src/WorldViews.cpp
+    src/WorldViews.h
     src/WorldContentEditor.cpp
     src/WorldContentEditor.h
     src/TerritorioWindow.cpp
@@ -354,6 +416,10 @@ qt_add_executable(qenna-writer
     src/QuickCover.h
     src/QuickCoverWidgets.cpp
     src/QuickCoverWidgets.h
+    src/CoverStage.cpp
+    src/CoverStage.h
+    src/CoverStudio.cpp
+    src/CoverStudio.h
     src/QuickSavePopup.cpp
     src/WindowChrome.cpp
     src/WindowChrome.h
@@ -500,6 +566,8 @@ qt_add_executable(qenna-writer
     src/galaxy/GalaxyCanvasTraffic.cpp
     src/galaxy/GalaxyCanvasTools.cpp
     src/galaxy/GalaxyWidgets.cpp
+    src/galaxy/GalaxyGlobe.cpp
+    src/galaxy/GalaxyGlobe.h
     src/galaxy/GalaxyPanel.cpp
     src/galaxy/GalaxyPanelBuild.cpp
     src/galaxy/GalaxyPanelLinks.cpp
@@ -509,6 +577,8 @@ qt_add_executable(qenna-writer
     src/galaxy/GalaxyCanvasHab.cpp
     src/galaxy/GalaxyPanelHab.cpp
     src/galaxy/GalaxyPanelRealm.cpp
+    src/galaxy/GalaxyPanelProclaim.cpp
+    src/galaxy/GalaxyProclaim.cpp
     src/galaxy/GalaxyPanelSide.cpp
     src/galaxy/GalaxyPanelDocs.cpp
     src/galaxy/GalaxyPanelEdit.cpp
@@ -533,6 +603,7 @@ qt_add_executable(qenna-writer
     src/carto/CartoPanel.h
     src/carto/CartoPanelDocks.cpp
     src/carto/CartoPanelUi.cpp
+    src/carto/CartoTips.cpp
     src/carto/CartoCartela.cpp
     src/carto/CartoCartela.h
     src/carto/CartoNewMap.cpp
@@ -559,6 +630,7 @@ qt_add_executable(qenna-writer
     src/TimelineEventPopup.cpp
     src/TimelineEventPopup.h
     src/TimelinePanel.cpp
+    src/TimelineTips.cpp
     src/TimelinePanel.h
     src/TimelineBranchPopup.cpp
     src/TimelineBranchPopup.h
@@ -569,10 +641,16 @@ qt_add_executable(qenna-writer
     src/TimelineTracksView.cpp
     src/TimelineTracksView.h
     src/SceneBreaks.cpp
+    src/ColorVision.cpp
     src/BookSeams.cpp
+    src/DropCap.cpp
+    src/TypewriterMode.cpp
     src/EditorHostBook.cpp
     src/SceneBreaks.h
+    src/ColorVision.h
     src/BookSeams.h
+    src/DropCap.h
+    src/TypewriterMode.h
     src/SheetDialog.cpp
     src/SheetDialog.h
     src/SheetDialogs.cpp
@@ -614,16 +692,19 @@ qt_add_executable(qenna-writer
     resources/brushes.qrc
     resources/silhouettes.qrc
     resources/whatsnew.qrc
+    resources/fonts.qrc
     $<$<PLATFORM_ID:Windows>:resources/mira.rc>
 )
 
 # O Galaxy Maps gera a galáxia e pinta esferas e modelos pixel a pixel: otimizado mesmo no Debug
-set_source_files_properties(src/galaxy/GalaxyBlackHole.cpp src/galaxy/GalaxyCanvasSpace.cpp src/galaxy/GalaxyCore.cpp src/galaxy/GalaxyTexture.cpp src/galaxy/GalaxyNames.cpp src/galaxy/GalaxyModels.cpp src/galaxy/GalaxyStructures.cpp src/galaxy/GalaxyViews.cpp src/galaxy/GalaxyPresets.cpp src/galaxy/GalaxyDoc.cpp src/galaxy/GalaxyCanvas.cpp src/galaxy/GalaxyCanvasArt.cpp src/galaxy/GalaxyCanvasRegions.cpp src/galaxy/GalaxyCanvasTraffic.cpp src/galaxy/GalaxyCanvasTools.cpp src/galaxy/GalaxyWidgets.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+set_source_files_properties(src/galaxy/GalaxyBlackHole.cpp src/galaxy/GalaxyCanvasSpace.cpp src/galaxy/GalaxyCore.cpp src/galaxy/GalaxyTexture.cpp src/galaxy/GalaxyNames.cpp src/galaxy/GalaxyModels.cpp src/galaxy/GalaxyStructures.cpp src/galaxy/GalaxyViews.cpp src/galaxy/GalaxyPresets.cpp src/galaxy/GalaxyDoc.cpp src/galaxy/GalaxyCanvas.cpp src/galaxy/GalaxyCanvasArt.cpp src/galaxy/GalaxyCanvasRegions.cpp src/galaxy/GalaxyCanvasTraffic.cpp src/galaxy/GalaxyCanvasTools.cpp src/galaxy/GalaxyWidgets.cpp src/galaxy/GalaxyGlobe.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 
 # O planeta do Citadel é pintado pixel a pixel na montagem do tema: otimizado mesmo no Debug, senão trava ~1 s ao trocar de tema
 set_source_files_properties(src/AnimGenresB.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 set_source_files_properties(src/AnimOceanDrive.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 set_source_files_properties(src/AnimLeva9.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+# Penina Typist: a máquina e a mesa são montadas em 3D a cada troca de tamanho, e o som é sintetizado
+set_source_files_properties(src/Typist.cpp src/TypistDesk.cpp src/TypistSound.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 # O Mapa pinta milhões de pixels por quadro (gerador, pintor, pincéis): otimizado mesmo no Debug
 set_source_files_properties(src/carto/CartoCore.cpp src/carto/CartoPaint.cpp src/carto/CartoEdit.cpp src/carto/CartoInfo.cpp src/carto/CartoNames.cpp src/carto/CartoSprites.cpp src/carto/CartoSpritesArts.cpp src/carto/CartoSpritesArts4.cpp src/carto/CartoSpritesParapua.cpp src/carto/CartoScene.cpp
                             src/carto/CartoCanvas.cpp src/carto/CartoCanvasTools.cpp src/carto/CartoCanvasExplore.cpp src/carto/CartoDoc.cpp src/carto/CartoStore.cpp src/carto/CartoImage.cpp src/carto/CartoGl.cpp PROPERTIES COMPILE_OPTIONS "-O2")

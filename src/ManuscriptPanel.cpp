@@ -133,6 +133,33 @@ QPixmap circlePlusPixmap(const QColor& color, int size = 18) {
     return pm;
 }
 
+// "Nova cena": o nó da quebra de cena (um fio, a bolinha, outro fio).
+QPixmap sceneBreakPixmap(const QColor& color, int size = 18) {
+    const qreal dpr = 2.0;
+    QPixmap pm(QSize(size, size) * dpr);
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QPen pen(color);
+    pen.setWidthF(1.6);
+    pen.setCapStyle(Qt::RoundCap);
+    p.setPen(pen);
+    const double cy = size / 2.0, cx = size / 2.0, r = size * 0.17;
+    p.drawLine(QPointF(1.5, cy), QPointF(cx - r - 2.0, cy));
+    p.drawLine(QPointF(cx + r + 2.0, cy), QPointF(size - 1.5, cy));
+    p.drawEllipse(QPointF(cx, cy), r, r);
+    return pm;
+}
+
+QString sceneButtonQss() {
+    return Theme::qss(QStringLiteral(
+        "QPushButton { background: transparent; color: %1; border: 1px solid %2; border-radius: @radius-control;"
+        " padding: 6px 12px; font-family: 'Lora','Crimson Text',serif; font-size: 13px; text-align: left; }"
+        "QPushButton:hover { background: %3; color: %4; }"))
+        .arg(Theme::textPrimary(), Theme::subtleBorder(), Theme::hoverOverlay(), Theme::textBright());
+}
+
 QString createButtonQss(const QString& accent) {
     const QColor c(accent);
     const QString bgStr = QStringLiteral("rgba(%1,%2,%3,%4)")
@@ -570,6 +597,10 @@ ManuscriptPanel::ManuscriptPanel(ProjectModel* model, QWidget* parent)
     connect(m_addMsBtn, &QToolButton::clicked, this, &ManuscriptPanel::newManuscriptRequested);
     headerLayout->addWidget(m_addMsBtn);
 
+    auto* btnTips = makeIconBtn(QStringLiteral("?"), tr("Passo a passo dos Manuscritos"));
+    connect(btnTips, &QToolButton::clicked, this, &ManuscriptPanel::tipsRequested);
+    headerLayout->addWidget(btnTips);
+
     auto* btnClose = makeIconBtn(QStringLiteral("×"), tr("Fechar"));
     connect(btnClose, &QToolButton::clicked, this, &ManuscriptPanel::closePanel);
     headerLayout->addWidget(btnClose);
@@ -617,12 +648,24 @@ ManuscriptPanel::ManuscriptPanel(ProjectModel* model, QWidget* parent)
     createChapterBtn->setCursor(Qt::PointingHandCursor);
     createChapterBtn->setIconSize(QSize(18, 18));
     createChapterBtn->setMinimumHeight(40);
-    createChapterBtn->setText(QStringLiteral("  ") + tr("Criar novo capítulo"));
+    createChapterBtn->setText(QStringLiteral("  ") + (isScript() ? tr("Criar nova sequência") : tr("Criar novo capítulo")));
     createChapterBtn->setIcon(QIcon(circlePlusPixmap(QColor(accent), 18)));
     connect(createChapterBtn, &QPushButton::clicked, this, [this]() {
         emit newChapterRequested(activeManuscriptId());
     });
     actionLayout->addWidget(createChapterBtn);
+    // Nova cena: mais discreto, embaixo do capítulo (corta onde o cursor está).
+    auto* createSceneBtn = new QPushButton(actionBar);
+    m_createSceneBtn = createSceneBtn;
+    createSceneBtn->setCursor(Qt::PointingHandCursor);
+    createSceneBtn->setIconSize(QSize(18, 18));
+    createSceneBtn->setMinimumHeight(32);
+    createSceneBtn->setText(QStringLiteral("  ") + tr("Nova cena"));
+    createSceneBtn->setToolTip(newSceneTip());
+    createSceneBtn->setIcon(QIcon(sceneBreakPixmap(QColor(Theme::textMuted()), 18)));
+    createSceneBtn->setStyleSheet(sceneButtonQss());
+    connect(createSceneBtn, &QPushButton::clicked, this, &ManuscriptPanel::newSceneRequested);
+    actionLayout->addWidget(createSceneBtn);
     colLay->addWidget(actionBar);
 
     // Lista de capítulos --------------------------------------------------
@@ -867,9 +910,9 @@ QWidget* ManuscriptPanel::makeBookLever() {
         lay->addWidget(b, 1);
         return b;
     };
-    auto* chapterBtn = make(tr("Capítulo"), !on, tr("Escrever um capítulo de cada vez"));
-    auto* bookBtn = make(tr("Livro inteiro"), on,
-        tr("Abrir o livro inteiro no editor, com todos os capítulos em sequência"));
+    auto* chapterBtn = make((isScript() ? tr("Sequência") : tr("Capítulo")), !on, (isScript() ? tr("Escrever uma sequência de cada vez") : tr("Escrever um capítulo de cada vez")));
+    auto* bookBtn = make((isScript() ? tr("Roteiro inteiro") : tr("Livro inteiro")), on,
+        (isScript() ? tr("Abrir o roteiro inteiro no editor, com todas as sequências em ordem") : tr("Abrir o livro inteiro no editor, com todos os capítulos em sequência")));
     bookBtn->setIcon(IconUtils::loadToolbarIcon(QStringLiteral(":/icons/manuscriptbook.svg"),
         QColor(on ? Theme::textBright() : Theme::textMuted()), QColor(Theme::textBright()),
         QColor(Theme::textBright()), QSize(14, 14)));
@@ -1028,6 +1071,10 @@ void ManuscriptPanel::applyHeaderStyles() {
     if (m_createChapterBtn) {
         m_createChapterBtn->setStyleSheet(createButtonQss(Theme::accentDefault()));
         m_createChapterBtn->setIcon(QIcon(circlePlusPixmap(QColor(Theme::accentDefault()), 18)));
+    }
+    if (m_createSceneBtn) {
+        m_createSceneBtn->setStyleSheet(sceneButtonQss());
+        m_createSceneBtn->setIcon(QIcon(sceneBreakPixmap(QColor(Theme::textMuted()), 18)));
     }
     if (m_rail) {
         // Mesma cor da gaveta; só a linha separa o trilho da lista.
@@ -1721,6 +1768,8 @@ void ManuscriptPanel::rebuildHeader() {
     const bool bigButton = (m_style == Style::Classic || m_style == Style::Spine
                             || m_style == Style::Illustrated);
     m_actionBar->setVisible(bigButton && m_model && !activeManuscriptId().isEmpty());
+    // No roteiro cada INT./EXT. já vira cena sozinho.
+    if (m_createSceneBtn) m_createSceneBtn->setVisible(!isScript());
 }
 
 namespace {
@@ -1748,10 +1797,11 @@ QPixmap coverPixmap(ProjectModel* model, const Manuscript& m, int number, QSize 
 // Pontes pros estilos novos (ManuscriptPanelStyles2.cpp), que não enxergam o
 // namespace anônimo deste arquivo.
 QPixmap ManuscriptPanel::bookCoverPixmap(const Manuscript& m, int number, QSize size) const {
-    return coverPixmap(m_model, m, number, size, devicePixelRatioF(), tr("Livro"));
+    return coverPixmap(m_model, m, number, size, devicePixelRatioF(), (isScript() ? tr("Roteiro") : tr("Livro")));
 }
 
 QString ManuscriptPanel::contextMenuStyle() const { return contextMenuQss(); }
+bool ManuscriptPanel::isScript() const { return m_model && m_model->isScreenplay(); }
 
 void ManuscriptPanel::rebuildRail() {
     clearLayout(m_railLayout);
@@ -1821,7 +1871,7 @@ void ManuscriptPanel::rebuildRail() {
     for (int i = 0; i < mss.size(); ++i) {
         const Manuscript& m = mss.at(i);
         if (m.id == active) continue;
-        QPixmap pm = coverPixmap(m_model, m, i + 1, QSize(30, 42), dpr, tr("Livro"));
+        QPixmap pm = coverPixmap(m_model, m, i + 1, QSize(30, 42), dpr, (isScript() ? tr("Roteiro") : tr("Livro")));
         if (!CoverUtils::pixmapFromDataUrl(m_model->manuscriptEffectiveCoverDataUrl(m.id)).isNull()) {
             // número no canto (capa gerada já traz o número grande)
             QPainter p(&pm);
@@ -1861,11 +1911,17 @@ void ManuscriptPanel::rebuildRail() {
     if (active.isEmpty()) { m_railLayout->addStretch(1); return; }
 
     // Ações do livro aberto, embaixo.
-    auto* add = railBtn(QString(), tr("Novo capítulo"));
+    auto* add = railBtn(QString(), (isScript() ? tr("Nova sequência (Ctrl+Shift+N)") : tr("Novo capítulo (Ctrl+Shift+N)")));
     add->setIcon(QIcon(circlePlusPixmap(QColor(Theme::accentDefault()), 20)));
     add->setIconSize(QSize(20, 20));
     connect(add, &QToolButton::clicked, this, [this]() { emit newChapterRequested(activeManuscriptId()); });
-    auto* reader = railBtn(QString(), tr("Visualizar como e-reader"));
+    if (!isScript()) {
+        auto* scene = railBtn(QString(), newSceneTip());
+        scene->setIcon(QIcon(sceneBreakPixmap(QColor(Theme::textMuted()), 20)));
+        scene->setIconSize(QSize(20, 20));
+        connect(scene, &QToolButton::clicked, this, &ManuscriptPanel::newSceneRequested);
+    }
+    auto* reader = railBtn(QString(), tr("Visualizar como e-reader (F8)"));
     reader->setIcon(IconUtils::loadToolbarIcon(QStringLiteral(":/icons/ereader.svg"),
         QColor(Theme::textMuted()), QColor(Theme::textBright()), QColor(Theme::textBright()), QSize(18, 18)));
     connect(reader, &QToolButton::clicked, this, [this]() { emit previewEreaderRequested(activeManuscriptId()); });
@@ -1894,7 +1950,7 @@ QWidget* ManuscriptPanel::makeBookBlock(bool withCover) {
     lay->setSpacing(12);
     if (withCover) {
         auto* cov = new QLabel(w);
-        cov->setPixmap(coverPixmap(m_model, *m, number, QSize(42, 60), devicePixelRatioF(), tr("Livro")));
+        cov->setPixmap(coverPixmap(m_model, *m, number, QSize(42, 60), devicePixelRatioF(), (isScript() ? tr("Roteiro") : tr("Livro"))));
         cov->setFixedSize(42, 60);
         cov->setToolTip(tr("Capa"));
         lay->addWidget(cov, 0, Qt::AlignTop);
@@ -1908,7 +1964,7 @@ QWidget* ManuscriptPanel::makeBookBlock(bool withCover) {
     txt->addWidget(title);
     const int chCount = readingChapters().size();
     const int words = m_wordCounter ? m_wordCounter->countManuscript(msId) : 0;
-    txt->addWidget(mutedLabel(tr("livro %1 de %2 · %3 capítulos · %4 palavras")
+    txt->addWidget(mutedLabel((isScript() ? tr("roteiro %1 de %2 · %3 sequências · %4 palavras") : tr("livro %1 de %2 · %3 capítulos · %4 palavras"))
         .arg(number).arg(mss.size()).arg(chCount).arg(MsPaint::fmtInt(words)), w, 11));
     txt->addStretch(1);
     lay->addLayout(txt, 1);
@@ -1962,7 +2018,7 @@ void ManuscriptPanel::rebuildTop() {
         t->setFont(tf);
         t->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(Theme::textBright()));
         l->addWidget(t);
-        l->addWidget(mutedLabel(tr("livro %1 de %2 · %n capítulo(s)", "", chs.size())
+        l->addWidget(mutedLabel((isScript() ? tr("roteiro %1 de %2 · %n sequência(s)", "", chs.size()) : tr("livro %1 de %2 · %n capítulo(s)", "", chs.size()))
             .arg(activeBookNumber()).arg(m_model->manuscripts().size())
             + QStringLiteral(" · ") + tr("%1 palavras").arg(MsPaint::fmtInt(m_wordCounter ? m_wordCounter->countManuscript(m->id) : 0)), w, 11));
         m_topLayout->addWidget(w);
@@ -2278,7 +2334,7 @@ QWidget* ManuscriptPanel::makeRhythmBar(const QList<Chapter>& chs) {
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(4);
     auto* head = new QHBoxLayout;
-    head->addWidget(capsLabel(tr("Ritmo do livro"), w), 1);
+    head->addWidget(capsLabel((isScript() ? tr("Ritmo do roteiro") : tr("Ritmo do livro")), w), 1);
     auto* hr = mutedLabel(tr("%1 palavras · média %2").arg(MsPaint::fmtInt(total))
         .arg(MsPaint::fmtInt(n ? total / n : 0)), w, 10.5);
     hr->setWordWrap(false);
@@ -2352,13 +2408,13 @@ void ManuscriptPanel::rebuildBody() {
     if (reading.isEmpty()) {
         auto* lbl = new QLabel(msId.isEmpty()
             ? tr("Crie um manuscrito pra começar.")
-            : tr("Nenhum capítulo ainda."), this);
+            : (isScript() ? tr("Nenhuma sequência ainda.") : tr("Nenhum capítulo ainda.")), this);
         lbl->setAlignment(Qt::AlignCenter);
         lbl->setWordWrap(true);
         lbl->setStyleSheet(QStringLiteral(
             "color: %1; font-style: italic; padding: 20px 12px;").arg(Theme::textMuted()));
         add(lbl);
-        if (!msId.isEmpty() && compactAdd) add(makeAddRow(tr("Novo capítulo"), QStringLiteral("addChapter")));
+        if (!msId.isEmpty() && compactAdd) add(makeAddRow((isScript() ? tr("Nova sequência") : tr("Novo capítulo")), QStringLiteral("addChapter")));
         return;
     }
 
@@ -2423,7 +2479,21 @@ void ManuscriptPanel::rebuildBody() {
     }
     if (partsActive() && m_style != Style::Mosaic && m_style != Style::Journey && !newStyle && reading.size() > 1)
         add(makeAddRow(tr("Nova parte"), QStringLiteral("addPart")));
-    if (compactAdd) add(makeAddRow(tr("Novo capítulo"), QStringLiteral("addChapter")));
+    if (compactAdd) {
+        add(makeAddRow((isScript() ? tr("Nova sequência") : tr("Novo capítulo")), QStringLiteral("addChapter")));
+        if (QWidget* r = makeNewSceneRow()) add(r);
+    }
+}
+
+QString ManuscriptPanel::newSceneTip() const {
+    return tr("Nova cena onde está o cursor (---- + Enter)");
+}
+
+QWidget* ManuscriptPanel::makeNewSceneRow() {
+    if (isScript()) return nullptr;
+    QWidget* r = makeAddRow(tr("Nova cena"), QStringLiteral("addScene"));
+    r->setToolTip(newSceneTip());
+    return r;
 }
 
 QWidget* ManuscriptPanel::makeAddRow(const QString& text, const QString& kind) {
@@ -2444,6 +2514,7 @@ QWidget* ManuscriptPanel::makeAddRow(const QString& text, const QString& kind) {
     row->installEventFilter(this);
     connect(row, &QToolButton::clicked, this, [this, kind, row]() {
         if (kind == QStringLiteral("addChapter")) emit newChapterRequested(activeManuscriptId());
+        else if (kind == QStringLiteral("addScene")) emit newSceneRequested();
         else if (kind == QStringLiteral("addBook")) emit newManuscriptRequested();
         else askNewPart(row->mapToGlobal(QPoint(0, row->height())));
     });
@@ -2452,6 +2523,7 @@ QWidget* ManuscriptPanel::makeAddRow(const QString& text, const QString& kind) {
 
 QWidget* ManuscriptPanel::makePartHeader(const ManuscriptPart& part, int chapterCount, int words) {
     auto* row = new MsRow(this);
+    row->setAccessibleName(part.title);  // leitor de tela: a linha é desenhada (issue #4)
     const bool onSpine = (m_style == Style::Spine);
     row->setRowHeight(onSpine ? 34 : 30);
     const bool collapsed = m_collapsedParts.contains(part.id);
@@ -2599,6 +2671,7 @@ QWidget* ManuscriptPanel::makeListChapterRow(const Chapter& c, const QColor& par
     const bool centered = (m_style == Style::Classic);
     const QString text = chapterRowText(c);
     auto* btn = new MsRow(this);
+    btn->setAccessibleName(text);  // leitor de tela: a linha é desenhada (issue #4)
     btn->setRowHeight(34);
     btn->setPainter([cur, centered, text](QPainter& p, const QRect& r, const MsRow* self) {
         const bool hov = self->isHovered();
@@ -2701,6 +2774,7 @@ QWidget* ManuscriptPanel::makeListSceneRow(const Chapter& c, int i, const QColor
     const bool centered = (m_style == Style::Classic);
     const QString text = QStringLiteral("· %1").arg(sceneTitle(c, i));
     auto* sbtn = new MsRow(this);
+    sbtn->setAccessibleName(sceneTitle(c, i));  // leitor de tela: a linha é desenhada (issue #4)
     sbtn->setRowHeight(26);
     sbtn->setToolTip(sceneTitle(c, i));
     sbtn->setPainter([cur, centered, text](QPainter& p, const QRect& r, const MsRow* self) {
@@ -2828,6 +2902,7 @@ void ManuscriptPanel::buildTocView(const QList<Chapter>& chs) {
         const bool here = (c.id == resumeCh && m_resume.first().sceneIndex < 0);
         const QColor partC = pi >= 0 ? QColor(parts.at(pi).color) : QColor();
         auto* row = new MsRow(this);
+        row->setAccessibleName(chapterRowText(c));  // leitor de tela: a linha é desenhada (issue #4)
         row->setRowHeight(30);
         row->setPainter([=](QPainter& p, const QRect& r, const MsRow* self) {
             if (dim) p.setOpacity(0.4);
@@ -2891,6 +2966,7 @@ void ManuscriptPanel::buildTocView(const QList<Chapter>& chs) {
                 const int nvar = tool(ToolVariations) ? c.scenes.at(j).variations.size() : 0;
                 const QString vtxt = nvar >= 2 ? tr("%n versões", "", nvar) : QString();
                 auto* srow = new MsRow(this);
+                srow->setAccessibleName(sceneTitle(c, j));  // leitor de tela: a linha é desenhada (issue #4)
                 srow->setRowHeight(24);
                 srow->setPainter([=](QPainter& p, const QRect& r, const MsRow* self) {
                     if (scur || self->isHovered()) {
@@ -2975,6 +3051,7 @@ void ManuscriptPanel::buildSpineView(const QList<Chapter>& chs) {
         const QPixmap face = pv.isEmpty() ? QPixmap() : elementAvatar(pv, povColor(pv, order), 16);
         const bool here = (c.id == resumeCh && (resumeSc < 0 || c.scenes.size() <= 1));
         auto* row = new MsRow(this);
+        row->setAccessibleName(chapterRowText(c));  // leitor de tela: a linha é desenhada (issue #4)
         row->setRowHeight(46);
         row->setPainter([=](QPainter& p, const QRect& r, const MsRow* self) {
             if (dim) p.setOpacity(0.4);
@@ -3041,6 +3118,7 @@ void ManuscriptPanel::buildSpineView(const QList<Chapter>& chs) {
                 const bool slast = (ci == chs.size() - 1) && (j == c.scenes.size() - 1);
                 const bool shere = (c.id == resumeCh && resumeSc == j);
                 auto* srow = new MsRow(this);
+                srow->setAccessibleName(sceneTitle(c, j));  // leitor de tela: a linha é desenhada (issue #4)
                 srow->setRowHeight(28);
                 srow->setPainter([=](QPainter& p, const QRect& r, const MsRow* self) {
                     if (dim) p.setOpacity(0.4);
@@ -3146,6 +3224,7 @@ void ManuscriptPanel::buildGridView(const QList<Chapter>& chs) {
             return out;
         };
         auto* row = new MsRow(this);
+        row->setAccessibleName(chapterRowText(c));  // leitor de tela: a linha é desenhada (issue #4)
         row->setRowHeight(24 + kCellH + 8);
         row->setPainter([=](QPainter& p, const QRect& r, const MsRow* self) {
             if (dim) p.setOpacity(0.4);
@@ -3235,7 +3314,7 @@ void ManuscriptPanel::buildMosaicView(const QList<Chapter>& chs) {
     auto* head = new QWidget(this);
     auto* hl = new QHBoxLayout(head);
     hl->setContentsMargins(4, 2, 4, 6);
-    hl->addWidget(capsLabel(tr("%n capítulos", "", chs.size()) + QStringLiteral(" · ")
+    hl->addWidget(capsLabel((isScript() ? tr("%n sequências", "", chs.size()) : tr("%n capítulos", "", chs.size())) + QStringLiteral(" · ")
                             + tr("%1 palavras").arg(MsPaint::fmtInt(total)), head), 1);
     if (statusVisible() && fin) hl->addWidget(mutedLabel(tr("%n finais", "", fin), head, 11));
     add(head);
@@ -3493,21 +3572,21 @@ void ManuscriptPanel::showManuscriptContextMenu(const QString& manuscriptId, con
         emit previewEreaderRequested(manuscriptId);
     });
     const bool bookOn = !m_bookMsId.isEmpty() && m_bookMsId == manuscriptId;
-    auto* bookAct = menu.addAction(bookOn ? tr("Voltar a um capítulo por vez") : tr("Abrir manuscrito completo"));
+    auto* bookAct = menu.addAction(bookOn ? (isScript() ? tr("Voltar a uma sequência por vez") : tr("Voltar a um capítulo por vez")) : tr("Abrir manuscrito completo"));
     connect(bookAct, &QAction::triggered, this, [this, manuscriptId, bookOn]() {
         emit bookModeRequested(manuscriptId, !bookOn);
     });
 
     // Cor da lombada / da capa gerada (Lombadas, Vitrine, Trilho). No
     // Encadernado é o motivo do clique direito na lombada: vai pro topo.
-    auto* colorAct = menu.addAction(m_style == Style::Bound ? tr("Cor da lombada…") : tr("Cor do livro…"));
+    auto* colorAct = menu.addAction(m_style == Style::Bound ? tr("Cor da lombada…") : (isScript() ? tr("Cor do roteiro…") : tr("Cor do livro…")));
     if (m_style == Style::Bound) {
         menu.removeAction(colorAct);
         menu.insertAction(renameAct, colorAct);
         menu.insertSeparator(renameAct);
     }
     connect(colorAct, &QAction::triggered, this, [this, manuscriptId]() {
-        const QColor c = ColorPopover::getColor(MsPaint::bookColor(manuscriptId), this, tr("Cor do livro"));
+        const QColor c = ColorPopover::getColor(MsPaint::bookColor(manuscriptId), this, (isScript() ? tr("Cor do roteiro") : tr("Cor do livro")));
         if (!c.isValid() || !m_model) return;
         QJsonObject s = m_model->settings();
         QJsonObject o = s.value(QStringLiteral("manuscriptColors")).toObject();
@@ -3564,7 +3643,7 @@ void ManuscriptPanel::showChapterContextMenu(const QString& manuscriptId, const 
     exportAct->setEnabled(false);
     exportAct->setToolTip(tr("Em breve"));
 
-    auto* renameAct = menu.addAction(tr("Renomear capítulo"));
+    auto* renameAct = menu.addAction((isScript() ? tr("Renomear sequência") : tr("Renomear capítulo")));
     connect(renameAct, &QAction::triggered, this, [this, chapterId]() {
         emit renameChapterRequested(chapterId);
     });
@@ -3642,7 +3721,7 @@ void ManuscriptPanel::showChapterContextMenu(const QString& manuscriptId, const 
 
     menu.addSeparator();
 
-    auto* deleteAct = menu.addAction(tr("Excluir capítulo"));
+    auto* deleteAct = menu.addAction((isScript() ? tr("Excluir sequência") : tr("Excluir capítulo")));
     connect(deleteAct, &QAction::triggered, this, [this, chapterId]() {
         emit deleteChapterRequested(chapterId);
     });
@@ -4416,7 +4495,7 @@ QWidget* ManuscriptPanel::makeTitlePageHead() {
     auto* top = new QHBoxLayout;
     top->setSpacing(14);
     auto* cov = new QLabel(w);
-    cov->setPixmap(coverPixmap(m_model, *m, number, QSize(70, 100), devicePixelRatioF(), tr("Livro")));
+    cov->setPixmap(coverPixmap(m_model, *m, number, QSize(70, 100), devicePixelRatioF(), (isScript() ? tr("Roteiro") : tr("Livro"))));
     cov->setFixedSize(70, 100);
     top->addWidget(cov, 0, Qt::AlignBottom);
     auto* txt = new QVBoxLayout;
@@ -4610,7 +4689,7 @@ QWidget* ManuscriptPanel::makeReaderTop() {
     auto* top = new QHBoxLayout;
     top->setSpacing(12);
     auto* cov = new QLabel(w);
-    cov->setPixmap(coverPixmap(m_model, *m, number, QSize(58, 84), devicePixelRatioF(), tr("Livro")));
+    cov->setPixmap(coverPixmap(m_model, *m, number, QSize(58, 84), devicePixelRatioF(), (isScript() ? tr("Roteiro") : tr("Livro"))));
     cov->setFixedSize(58, 84);
     cov->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(cov, &QWidget::customContextMenuRequested, this, [this, cov, msId](const QPoint& pos) {
@@ -4686,7 +4765,7 @@ QWidget* ManuscriptPanel::makeReaderTop() {
     pb->setSpacing(4);
     pb->addWidget(bar);
     auto* labels = new QHBoxLayout;
-    auto* left = mutedLabel(tr("%1% do livro revisitado").arg(pct), w, 10.5);
+    auto* left = mutedLabel((isScript() ? tr("%1% do roteiro revisitado") : tr("%1% do livro revisitado")).arg(pct), w, 10.5);
     left->setWordWrap(false);
     labels->addWidget(left);
     labels->addStretch(1);
@@ -4872,7 +4951,7 @@ QWidget* ManuscriptPanel::makeSeasonsTop() {
     for (int i = 0; i < mss.size(); ++i) {
         const bool on = (mss.at(i).id == active);
         auto* b = new QToolButton(chips);
-        b->setText(tr("Livro %1").arg(i + 1));
+        b->setText((isScript() ? tr("Roteiro %1") : tr("Livro %1")).arg(i + 1));
         b->setToolTip(mss.at(i).title.isEmpty() ? tr("(sem título)") : mss.at(i).title);
         b->setCursor(Qt::PointingHandCursor);
         b->setStyleSheet(QStringLiteral(
@@ -5051,7 +5130,7 @@ QWidget* ManuscriptPanel::makeStoreHead() {
     auto* top = new QHBoxLayout;
     top->setSpacing(12);
     auto* cov = new QLabel(w);
-    cov->setPixmap(coverPixmap(m_model, *m, number, QSize(92, 134), devicePixelRatioF(), tr("Livro")));
+    cov->setPixmap(coverPixmap(m_model, *m, number, QSize(92, 134), devicePixelRatioF(), (isScript() ? tr("Roteiro") : tr("Livro"))));
     cov->setFixedSize(92, 134);
     cov->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(cov, &QWidget::customContextMenuRequested, this, [this, cov, msId](const QPoint& pos) {
@@ -5074,8 +5153,8 @@ QWidget* ManuscriptPanel::makeStoreHead() {
     }
     if (mss.size() > 1) {
         const QString saga = m_model->projectName();
-        auto* se = new QLabel(saga.isEmpty() ? tr("Livro %1 de %2").arg(number).arg(mss.size())
-                                             : tr("Livro %1 da saga %2").arg(number).arg(saga), w);
+        auto* se = new QLabel(saga.isEmpty() ? (isScript() ? tr("Roteiro %1 de %2") : tr("Livro %1 de %2")).arg(number).arg(mss.size())
+                                             : (isScript() ? tr("Roteiro %1 da série %2") : tr("Livro %1 da saga %2")).arg(number).arg(saga), w);
         se->setWordWrap(true);
         se->setFont(uiFont(11.5));
         se->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(Theme::accentInfo()));
@@ -5131,7 +5210,7 @@ QWidget* ManuscriptPanel::makeStoreHead() {
         if (!mm) return;
         bool ok = false;
         const QString cur = mm->synopsis.isEmpty() ? m_model->manuscriptEffectiveSynopsis(msId) : mm->synopsis;
-        const QString t = Sheets::askText(this, tr("Sinopse deste livro"), tr("Sinopse deste livro…"), cur, &ok,
+        const QString t = Sheets::askText(this, (isScript() ? tr("Sinopse deste roteiro") : tr("Sinopse deste livro")), (isScript() ? tr("Sinopse deste roteiro…") : tr("Sinopse deste livro…")), cur, &ok,
                                           QString(), /*multiline=*/true, /*allowEmpty=*/true);
         if (ok) m_model->updateManuscriptSynopsis(msId, t.trimmed());
     });
@@ -5273,7 +5352,7 @@ void ManuscriptPanel::showVignettePicker(const QString& chapterId, const QPoint&
         sl->addWidget(b);
     };
     segBtn(tr("Só este capítulo"), !bookMode, false);
-    segBtn(tr("O livro todo"), bookMode, true);
+    segBtn((isScript() ? tr("O roteiro todo") : tr("O livro todo")), bookMode, true);
     v->addWidget(seg);
 
     // 33 desenhos (Automático + 32 famílias): em grupos, numa área que rola.
@@ -5402,7 +5481,7 @@ void ManuscriptPanel::showVignettePicker(const QString& chapterId, const QPoint&
     auto pickColor = [this, pop, chapterId, bookIds, bookMode, shownColor, hasOwnColor, globalPos]() {
         pop->close();
         ColorPopover::Options opt;
-        opt.title = bookMode ? tr("Cor dos desenhos do livro") : tr("Cor do desenho");
+        opt.title = bookMode ? (isScript() ? tr("Cor dos desenhos do roteiro") : tr("Cor dos desenhos do livro")) : tr("Cor do desenho");
         opt.resetAvailable = hasOwnColor;
         auto* cp = new ColorPopover(ColorPick::Choice{ shownColor, QString() }, opt, this);
         connect(cp, &ColorPopover::finished, this,
@@ -5418,7 +5497,7 @@ void ManuscriptPanel::showVignettePicker(const QString& chapterId, const QPoint&
     };
     connect(swatch, &QToolButton::clicked, this, pickColor);
     colorRow->addWidget(swatch);
-    auto* colorLink = linkButton(bookMode ? tr("Cor dos desenhos do livro…") : tr("Cor do desenho…"),
+    auto* colorLink = linkButton(bookMode ? (isScript() ? tr("Cor dos desenhos do roteiro…") : tr("Cor dos desenhos do livro…")) : tr("Cor do desenho…"),
                                  pop, Theme::accentDefault(), 11.5);
     connect(colorLink, &QToolButton::clicked, this, pickColor);
     colorRow->addWidget(colorLink);
@@ -5618,7 +5697,7 @@ QWidget* ManuscriptPanel::makeBoxTop() {
         pl->setContentsMargins(2, 0, 2, 0);
         pl->setSpacing(10);
         auto* cov = new QLabel(pulled);
-        cov->setPixmap(coverPixmap(m_model, *m, number, QSize(38, 54), devicePixelRatioF(), tr("Livro")));
+        cov->setPixmap(coverPixmap(m_model, *m, number, QSize(38, 54), devicePixelRatioF(), (isScript() ? tr("Roteiro") : tr("Livro"))));
         cov->setFixedSize(38, 54);
         pl->addWidget(cov);
         auto* tx = new QVBoxLayout;
@@ -5628,7 +5707,7 @@ QWidget* ManuscriptPanel::makeBoxTop() {
         tt->setFont(serifFont(14, QFont::DemiBold));
         tt->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(Theme::textBright()));
         tx->addWidget(tt);
-        tx->addWidget(mutedLabel(tr("livro %1 de %2 · %3 capítulos · %4 palavras")
+        tx->addWidget(mutedLabel((isScript() ? tr("roteiro %1 de %2 · %3 sequências · %4 palavras") : tr("livro %1 de %2 · %3 capítulos · %4 palavras"))
             .arg(number).arg(mss.size()).arg(reading.size()).arg(MsPaint::fmtInt(total)), pulled, 11));
         pl->addLayout(tx, 1);
         pulled->setContextMenuPolicy(Qt::CustomContextMenu);

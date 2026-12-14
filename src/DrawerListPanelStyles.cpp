@@ -2,6 +2,7 @@
 // Polaroid, Crachás, Galeria, Dossiê, Tabela, Lado a lado, Aparições e ficha no hover.
 // O Clássico continua em DrawerListPanel.cpp.
 #include "DrawerListPanel.h"
+#include "AiGate.h"
 #include "CoverUtils.h"
 #include "DrawerViews.h"
 #include "ElementsStore.h"
@@ -696,6 +697,7 @@ void DrawerListPanel::buildDossier(const QList<DrawerItem>& items) {
         const QString sub = role.isEmpty() ? QString() : RoleTiers::roleDisplayName(role).toUpper();
         const QPixmap face = element ? DwPaint::face(itemPhoto(it), title, accent, 30, dpr) : QPixmap();
         auto* row = new MsRow(lh);
+        row->setAccessibleName(title);  // leitor de tela (issue #4)
         row->setRowHeight(element ? 42 : 30);
         row->setPainter([=](QPainter& p, const QRect& r, const MsRow* self) {
             if (on || self->isHovered()) {
@@ -906,7 +908,7 @@ void DrawerListPanel::buildDossier(const QList<DrawerItem>& items) {
             [this, id]() { emit itemActivated(m_currentKey, id); });
     connect(mkAct(tr("Abrir no RefMenu"), false), &QPushButton::clicked, this,
             [this, id]() { emit openInRefMenuRequested(m_currentKey, id); });
-    if (character)
+    if (character && AiGate::enabled())   // IA só com chave
         connect(mkAct(tr("Gerar imagem"), false), &QPushButton::clicked, this,
                 [this, id]() { emit generateCharacterImageRequested(m_currentKey, id); });
     if (element && items.size() > 1) {

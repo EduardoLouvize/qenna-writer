@@ -1,5 +1,7 @@
 #include "RightBar.h"
 
+#include "AiGate.h"
+
 #include "IconUtils.h"
 #include "MiraPersonality.h"
 #include "Theme.h"
@@ -16,6 +18,7 @@
 #include <QFrame>
 #include <QGraphicsOpacityEffect>
 #include <QLabel>
+#include <QPointer>
 #include <QPropertyAnimation>
 #include <QSettings>
 #include <QTimer>
@@ -118,10 +121,13 @@ RightBar::RightBar(QWidget* parent)
     sep();
     // Anotações: o que você não quer esquecer.
     m_layout->addWidget(makeButton(Pensario, QStringLiteral("pensario.svg"), tr("Pensário (F4)")), 0, Qt::AlignHCenter);
+    // Ganchos (06/12/2026): as pontas que a história abriu e ainda deve.
+    m_layout->addWidget(makeButton(Ganchos, QStringLiteral("gancho.svg"), tr("Ganchos")), 0, Qt::AlignHCenter);
     m_layout->addWidget(makeButton(Reminders, QStringLiteral("reminder.svg"), tr("Lembretes (F7)")), 0, Qt::AlignHCenter);
     sep();
     m_layout->addWidget(makeButton(Statistics, QStringLiteral("stats-chart.svg"), tr("Estatísticas")), 0, Qt::AlignHCenter);
     sep();
+    m_assistantSep = m_separators.last();
     // A assistente fecha a plaquinha: é conversa, não painel.
     m_layout->addWidget(makeButton(Assistant, QStringLiteral("elements/star.svg"),
                                    tr("%1 — chat com a assistente de IA (F9)").arg(miraAssistantName())),
@@ -136,6 +142,7 @@ RightBar::RightBar(QWidget* parent)
     };
     m_reminderBadge = badge(m_buttons.value(Reminders));
     m_pensarioBadge = badge(m_buttons.value(Pensario));
+    m_ganchosBadge = badge(m_buttons.value(Ganchos));
 
     m_hideTimer = new QTimer(this);
     m_hideTimer->setSingleShot(true);
@@ -150,6 +157,9 @@ RightBar::RightBar(QWidget* parent)
     connect(UiScale::Manager::instance(), &UiScale::Manager::scaleChanged, this, &RightBar::applyUiScale);
     applyTheme();
     applyUiScale();
+    // Sem chave de API, a estrela some; colou a chave, ela volta.
+    connect(AiGate::instance(), &AiGate::enabledChanged, this, [this]() { applyContentVisibility(); });
+    applyContentVisibility();
 }
 
 QToolButton* RightBar::makeButton(Tool t, const QString& icon, const QString& tooltip)
@@ -250,7 +260,7 @@ void RightBar::applyTheme()
         if (!ic.isNull()) b->setIcon(ic);
     }
     for (QWidget* s : std::as_const(m_separators)) s->setStyleSheet(separatorQss());
-    for (QLabel* l : { m_reminderBadge, m_pensarioBadge })
+    for (QLabel* l : { m_reminderBadge, m_pensarioBadge, m_ganchosBadge })
         if (l) l->setStyleSheet(badgeQss());
 }
 
@@ -272,7 +282,7 @@ void RightBar::applyUiScale()
 
 void RightBar::positionBadges()
 {
-    for (QLabel* l : { m_reminderBadge, m_pensarioBadge }) {
+    for (QLabel* l : { m_reminderBadge, m_pensarioBadge, m_ganchosBadge }) {
         if (!l || !l->parentWidget()) continue;
         l->move(l->parentWidget()->width() - 11, 3);
         l->raise();
@@ -296,13 +306,23 @@ void RightBar::setReminderBadge(bool active)
 // Pisca e some: "salvou, e é aqui que fica" (o mesmo da barra de cima).
 void RightBar::pulsePensarioBadge()
 {
-    if (!m_pensarioBadge) return;
-    m_pensarioBadge->show();
+    pulseBadge(m_pensarioBadge);
+}
+
+void RightBar::pulseGanchosBadge()
+{
+    pulseBadge(m_ganchosBadge);
+}
+
+void RightBar::pulseBadge(QLabel* badge)
+{
+    if (!badge) return;
+    badge->show();
     positionBadges();
-    auto* effect = qobject_cast<QGraphicsOpacityEffect*>(m_pensarioBadge->graphicsEffect());
+    auto* effect = qobject_cast<QGraphicsOpacityEffect*>(badge->graphicsEffect());
     if (!effect) {
-        effect = new QGraphicsOpacityEffect(m_pensarioBadge);
-        m_pensarioBadge->setGraphicsEffect(effect);
+        effect = new QGraphicsOpacityEffect(badge);
+        badge->setGraphicsEffect(effect);
     }
     auto* anim = new QPropertyAnimation(effect, "opacity", this);
     anim->setDuration(600);
@@ -310,8 +330,9 @@ void RightBar::pulsePensarioBadge()
     anim->setKeyValueAt(0.5, 0.25);
     anim->setEndValue(1.0);
     anim->setLoopCount(4);
-    connect(anim, &QPropertyAnimation::finished, this, [this]() {
-        if (m_pensarioBadge) m_pensarioBadge->hide();
+    const QPointer<QLabel> b(badge);
+    connect(anim, &QPropertyAnimation::finished, this, [b]() {
+        if (b) b->hide();
     });
     anim->start(QAbstractAnimation::DeleteWhenStopped);
 }
@@ -319,8 +340,11 @@ void RightBar::pulsePensarioBadge()
 void RightBar::applyContentVisibility()
 {
     const bool on = !m_chromeHidden;
-    for (QToolButton* b : std::as_const(m_buttons)) if (b) b->setVisible(on);
-    for (QWidget* s : std::as_const(m_separators)) s->setVisible(on);
+    // A estrela (e o fio acima dela) só existe com chave de API (ver AiGate.h).
+    const bool ai = on && AiGate::enabled();
+    for (auto it = m_buttons.cbegin(); it != m_buttons.cend(); ++it)
+        if (it.value()) it.value()->setVisible(it.key() == int(Assistant) ? ai : on);
+    for (QWidget* s : std::as_const(m_separators)) s->setVisible(s == m_assistantSep ? ai : on);
 }
 
 void RightBar::setChromeHidden(bool hidden)
@@ -424,6 +448,7 @@ void RightBar::refreshLabels()
         { Construtor, tr("Criador de Mundos") },
         { Reference,  tr("Referência") },
         { Pensario,   tr("Pensário") },
+        { Ganchos,    tr("Ganchos") },
         { Reminders,  tr("Lembretes") },
         { Statistics, tr("Estatísticas") },
         { Assistant,  miraAssistantName() },

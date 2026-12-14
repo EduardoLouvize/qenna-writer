@@ -31,6 +31,16 @@ public:
     void openNear(const QRect& anchorGlobal, Qt::Edge barSide = Qt::TopEdge);
     void openTopic(const QString& id);   // abre direto num tópico (o "?" de outra janela)
 
+protected:
+    void hideEvent(QHideEvent* e) override;
+
+public:
+
+signals:
+    // "Fazer o passeio guiado" no Comece aqui (OnboardingTour, 07/12/2026).
+    void tourRequested();
+    void toolTipsRequested();   // "Rever as dicas da Lousa"
+
 private slots:
     void onTopicSelected();
     void onAnchorClicked(const QUrl& url);
@@ -88,6 +98,14 @@ private:
     QString themesContent() const;
     QString builderContent() const;
     QString pensarioContent() const;
+    QString ganchosContent() const;
+    QString outlineContent() const;
+    QString criadorArticlesContent() const;
+    QString criadorViewsContent() const;
+    QString criadorSystemsContent() const;
+    QString criadorMapContent() const;
+    QString lousaContent() const;
+    QString screenplayContent() const;
     QString bondsContent() const;
     QString worldMapContent() const;
     QString fantasyMapContent() const;

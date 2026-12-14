@@ -2208,6 +2208,7 @@ QWidget* LibraryViews::vitrineView(const QVector<LibraryEntry>& entries,
     }
     auto* sort = new QComboBox(root);
     sort->setObjectName(QStringLiteral("libSort"));
+    sort->setAccessibleName(tr("Ordenar"));
     sort->setCursor(Qt::PointingHandCursor);
     sort->addItem(tr("Recentes"));
     sort->addItem(tr("A–Z"));
@@ -2533,7 +2534,7 @@ QWidget* LibraryViews::welcomeView(const LibraryHooks& hooks, QWidget* parent)
     quick->addSpacing(18);
     quick->addWidget(label(tr("Tema"), "libMuted", sans(12.5), root));
     const QStringList quickThemes = { QStringLiteral("grace-dark"), QStringLiteral("parchment"),
-                                      QStringLiteral("nord"), QStringLiteral("cafe") };
+                                      QStringLiteral("lousa"), QStringLiteral("cafe") };
     int shown = 0;
     for (const QString& id : quickThemes) {
         for (const Theme::MiraTheme& t : Theme::Manager::instance()->available()) {

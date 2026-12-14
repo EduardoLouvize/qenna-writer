@@ -26,7 +26,8 @@ struct Region {
     // Autopopular: os mundos destas classes ganham gente e construções ao entrar no território (bit n = classe n).
     bool autoPop = false;
     int popMask = (1 << 1) | (1 << 2);
-    // Criação Livre: a forma pintada à mão, em carimbos (x, y e raio no espaço do mundo)
+    // A forma pintada à mão, em carimbos (x, y e raio no espaço do mundo). No Navegador, raio negativo é um pedaço
+    // apagado: vale a ordem em que foram feitos.
     std::vector<std::array<double, 3>> stamps;
 };
 // O território tem forma no mapa: algum sistema à vista ou a forma pintada à mão.
@@ -59,6 +60,13 @@ struct Build {
     bool deep = false;
     double deepX = 0, deepY = 0;
     double flash = 0;
+};
+// Como a casa da galáxia (Criador de Mundos, de perto) mostra uma coisa: a órbita que a pessoa deu (r em raios do
+// mundo, a em radianos), o tamanho de uma lua e onde o alfinete de um lugar caiu no globo.
+struct Casa {
+    double r = 0, a = 0, s = 1, lat = 0, lon = 0;
+    bool orb = false, pin = false;
+    bool empty() const { return !orb && !pin && s == 1; }
 };
 struct FreeLabel { QString key; double x = 0, y = 0; QString text; };
 
@@ -108,6 +116,13 @@ public:
     std::vector<FreeLabel> labels;
     QSet<QString> hidden;
     QHash<QString, QString> placeIds;  // lugar da galáxia → Lugar do Criador de Mundos (conexões e personagens)
+    QHash<QString, Casa> casa;
+    // Navegador: a galáxia nasce cheia, e só o que o autor escolhe (ou já tocou) é da história. O resto fica no mapa.
+    QSet<QString> proclaimed;          // planetas e luas que o autor escolheu
+    QSet<QString> retired;             // tirados da história: o que se escreveu fica guardado, mas eles só estão no mapa
+    QHash<QString, QString> presetNames;   // os nomes que a galáxia pronta já trouxe: nome dela não é escolha de ninguém
+    QSet<QString> story() const;       // planetas e luas da história, e sistemas com alguma coisa própria
+    QString storyHost(const QString& key) const;   // o planeta, a lua ou o sistema em que a chave está
     int seq = 1;
     std::vector<int> addedBatches;     // "Mais sistemas": cada chamada, pra refazer igual
     uint32_t rev = 0;                  // sobe a cada mudança que os caches precisam ver

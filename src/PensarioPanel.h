@@ -47,6 +47,9 @@ struct Chapter;
 class PensarioPanel : public QWidget {
     Q_OBJECT
 public:
+    // Dicas da ferramenta (Tutorial Lab 2): o que os balões apontam.
+    QList<QWidget*> tipParts(const QString& part) const;
+    void tipShowComments();   // o balão dos Comentários abre a aba deles
     // Estilos (arranjo). As ferramentas — Lente, Busca, Cores com nome,
     // Revisão e Levar pro texto — valem em todos.
     enum class Style { Classic, Rail, TwoColumns, Mural, Notebook, Deck, Board, WhatsQenna,
@@ -97,6 +100,8 @@ public:
     void resetDialogueFilterState();
 
 signals:
+    // O "?" do cabeçalho: o passo a passo deste painel (10/12/2026).
+    void tipsRequested();
     // Pedido pra abrir um documento no editor e saltar até o trecho comentado.
     void openMarkerRequested(QString docKey, int start, int end, QString text);
     // Pedido pra abrir a fonte de uma memória no editor (com o trecho marcado).

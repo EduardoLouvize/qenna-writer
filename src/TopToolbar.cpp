@@ -1,11 +1,14 @@
 #include "TopToolbar.h"
 
+#include "AiGate.h"
 #include "MiraPersonality.h"
 
 #include <QAction>
 #include <QApplication>
 #include <QButtonGroup>
 #include <QDoubleValidator>
+#include <QFontDatabase>
+#include <QRegularExpression>
 #include <QEasingCurve>
 #include <QFont>
 #include <QFontMetrics>
@@ -34,6 +37,8 @@
 #include <QWidgetAction>
 
 #include "CarouselViewport.h"
+#include "DropCap.h"
+#include "TypewriterMode.h"
 #include "FontPickerPopup.h"
 #include "IconUtils.h"
 #include "Theme.h"
@@ -198,6 +203,8 @@ TopToolbar::TopToolbar(QWidget *parent, Qt::Edge side)
     readModeBadge   = makeBadge(QStringLiteral("modeBadge"));
     focusModeBadge  = makeBadge(QStringLiteral("modeBadge"));
     indentBadge     = makeBadge(QStringLiteral("modeBadge"));
+    dropCapBadge    = makeBadge(QStringLiteral("modeBadge"));
+    typewriterBadge = makeBadge(QStringLiteral("modeBadge"));
 
     focusOffIcon = loadModeIcon(QStringLiteral("focusmode-off.svg"));
     focusOnIcon  = loadModeIcon(QStringLiteral("focusmode-on.svg"));
@@ -247,7 +254,7 @@ TopToolbar::TopToolbar(QWidget *parent, Qt::Edge side)
         helpButton->setFont(helpFont);
     }
     helpButton->setText(QStringLiteral("?"));
-    helpButton->setToolTip(tr("Ajuda"));
+    helpButton->setToolTip(tr("Ajuda (F1)"));
     connect(helpButton, &QToolButton::clicked, this, &TopToolbar::helpRequested);
 
     // ---------------- Grupo B: Formatação inline ----------------
@@ -352,13 +359,18 @@ TopToolbar::TopToolbar(QWidget *parent, Qt::Edge side)
     fontPicker = new FontPickerPopup(this);
     connect(fontPicker, &FontPickerPopup::fontSelected, this, [this](const QString &family) {
         currentFontFamily = family;
-        if (isVertical()) fontButton->setToolTip(family);
-        else { fontButton->setText(family); applyFontButtonStyle(); }
+        refreshFontButtonLabel();
         emit fontFamilyChanged(family);
+    });
+    connect(fontPicker, &FontPickerPopup::trechoFontSelected, this, [this](const QString &family) {
+        emit trechoFontChanged(family);
     });
     connect(fontButton, &QToolButton::clicked, this, [this]() {
         if (!fontPicker) return;
-        fontPicker->setFontFamilies(fontFamilies, currentFontFamily);
+        const FontScope scope = m_fontScopeProbe ? m_fontScopeProbe() : FontScope();
+        fontPicker->setScope(scope.available, scope.hasSelection, currentFontFamily, scope.trechoFamily);
+        fontPicker->setFontFamilies(fontFamilies,
+            scope.available && !scope.trechoFamily.isEmpty() ? scope.trechoFamily : currentFontFamily);
         const QRect anchor(fontButton->mapToGlobal(QPoint(0, 0)), fontButton->size());
         fontPicker->showNear(anchor, m_barSide);
     });
@@ -376,6 +388,41 @@ TopToolbar::TopToolbar(QWidget *parent, Qt::Edge side)
     connect(indentButton, &QToolButton::toggled, this, [this](bool on) {
         positionModeBadges();
         emit firstLineIndentToggled(on);
+    });
+
+    // Letra capitular (05/12/2026, pedido do Pe): o mesmo das Configurações,
+    // à mão no editor. A luzinha acende enquanto ela estiver ligada.
+    m_dropCapButton = makeIconButton(this);
+    m_dropCapButton->setObjectName(QStringLiteral("ttbInline"));
+    bindIcon(m_dropCapButton, QStringLiteral("drop-cap.svg"));
+    m_dropCapButton->setProperty("ribbonIcon", QStringLiteral("drop-cap.svg"));
+    m_dropCapButton->setToolTip(tr("Letra capitular"));
+    m_dropCapButton->setPopupMode(QToolButton::InstantPopup);
+    {
+        auto* menu = new QMenu(m_dropCapButton);
+        menu->setObjectName(QStringLiteral("ttbSpacingMenu"));
+        connect(menu, &QMenu::aboutToShow, this, &TopToolbar::rebuildDropCapMenu);
+        m_dropCapButton->setMenu(menu);
+    }
+    connect(DropCap::notifier(), &DropCap::Notifier::changed, this, [this]() { positionModeBadges(); });
+
+    // Modo máquina de escrever (10/12/2026, Pe: "Toggle de on e off na topbar"):
+    // a linha que você escreve fica no meio da tela, como no Penina Typist.
+    m_typewriterButton = makeIconButton(this);
+    m_typewriterButton->setObjectName(QStringLiteral("ttbMode"));
+    bindIcon(m_typewriterButton, QStringLiteral("typewriter-mode.svg"));
+    m_typewriterButton->setProperty("ribbonIcon", QStringLiteral("typewriter-mode.svg"));
+    m_typewriterButton->setText(tr("Modo máquina de escrever"));
+    m_typewriterButton->setToolTip(tr("Modo máquina de escrever\n"
+                                      "A linha que você está escrevendo fica sempre no meio da tela, "
+                                      "como no Penina Typist."));
+    m_typewriterButton->setCheckable(true);
+    m_typewriterButton->setChecked(TypewriterMode::enabled());
+    connect(m_typewriterButton, &QToolButton::toggled, this, [](bool on) { TypewriterMode::setEnabled(on); });
+    connect(TypewriterMode::notifier(), &TypewriterMode::Notifier::changed, this, [this]() {
+        QSignalBlocker block(m_typewriterButton);
+        m_typewriterButton->setChecked(TypewriterMode::enabled());
+        positionModeBadges();
     });
 
     alignButton->setObjectName(QStringLiteral("ttbAlign"));
@@ -417,6 +464,7 @@ TopToolbar::TopToolbar(QWidget *parent, Qt::Edge side)
     connect(themePanelButton, &QToolButton::clicked, this, &TopToolbar::themePanelRequested);
     readEbookButton = new QToolButton(this);
     readEbookButton->hide();
+    readEbookButton->setToolTip(tr("Ler como e-book"));
     connect(readEbookButton, &QToolButton::clicked, this, &TopToolbar::readEbookRequested);
 
     settingsButton->setObjectName(QStringLiteral("ttbSystem"));
@@ -439,6 +487,13 @@ TopToolbar::TopToolbar(QWidget *parent, Qt::Edge side)
     bindIcon(pensarioButton, QStringLiteral("pensario.svg"));
     pensarioButton->setToolTip(tr("Pensário (F4)"));
     connect(pensarioButton, &QToolButton::clicked, this, &TopToolbar::pensarioToggleRequested);
+
+    // Ganchos (06/12/2026). Mora na RightBar; com ela desligada, vem pra cá.
+    ganchosButton = makeIconButton(this);
+    ganchosButton->setObjectName(QStringLiteral("ttbSystem"));
+    bindIcon(ganchosButton, QStringLiteral("gancho.svg"));
+    ganchosButton->setToolTip(tr("Ganchos"));
+    connect(ganchosButton, &QToolButton::clicked, this, &TopToolbar::ganchosToggleRequested);
 
     construtorButton->setObjectName(QStringLiteral("ttbSystem"));
     bindIcon(construtorButton, QStringLiteral("construtor.svg"));
@@ -482,6 +537,15 @@ TopToolbar::TopToolbar(QWidget *parent, Qt::Edge side)
     m_groupButtons = loadButtonLayout();
     rebuildGroupLayout();
 
+    // A estrela da assistente só existe com chave de API (ver AiGate.h).
+    connect(AiGate::instance(), &AiGate::enabledChanged, this, [this](bool on) {
+        if (miraButton && !m_rightBarButtons.contains(miraButton)) miraButton->setVisible(on);
+        if (ribbonActive()) rebuildRibbonPages();
+        else rebuildGroupLayout();
+        refreshLayout();
+        updateGeometry();
+    });
+
     buildSizeMenu();
     buildSpacingMenu();
     buildAlignMenu();
@@ -500,8 +564,8 @@ TopToolbar::TopToolbar(QWidget *parent, Qt::Edge side)
         readModeButton, focusButton,
         searchButton, alignButton, imageButton, m_pageButton, reminderButton,
         immersiveSoundButton, themePanelButton, settingsButton, fullscreenButton,
-        refMenuButton, pensarioButton, construtorButton, miraButton,
-        indentButton,
+        refMenuButton, pensarioButton, ganchosButton, construtorButton, miraButton,
+        indentButton, m_dropCapButton, m_typewriterButton,
     };
 
     connect(Theme::Manager::instance(), &Theme::Manager::themeChanged,
@@ -551,6 +615,7 @@ void TopToolbar::buildGroups()
         { QStringLiteral("size"),           sizeButton },
         { QStringLiteral("lineHeight"),     lineHeightButton },
         { QStringLiteral("indent"),         indentButton },
+        { QStringLiteral("dropCap"),        m_dropCapButton },
         { QStringLiteral("align"),          alignButton },
         { QStringLiteral("bold"),           boldButton },
         { QStringLiteral("italic"),         italicButton },
@@ -560,11 +625,13 @@ void TopToolbar::buildGroups()
         { QStringLiteral("pageSetup"),      m_pageButton },
         { QStringLiteral("readMode"),       readModeButton },
         { QStringLiteral("focus"),          focusButton },
+        { QStringLiteral("typewriter"),     m_typewriterButton },
         { QStringLiteral("search"),         searchButton },
         { QStringLiteral("reminder"),       reminderButton },
         { QStringLiteral("immersiveSound"), immersiveSoundButton },
         { QStringLiteral("construtor"),     construtorButton },
         { QStringLiteral("pensario"),       pensarioButton },
+        { QStringLiteral("ganchos"),        ganchosButton },
         { QStringLiteral("refMenu"),        refMenuButton },
         { QStringLiteral("statistics"),     statisticsButton },
         { QStringLiteral("readAloud"),      readAloudButton },
@@ -584,16 +651,18 @@ QHash<QString, QStringList> TopToolbar::defaultButtonLayout() const
                                        QStringLiteral("export"), QStringLiteral("help") } },
         { QStringLiteral("editor"),  { QStringLiteral("font"), QStringLiteral("size"),
                                        QStringLiteral("lineHeight"), QStringLiteral("indent"),
+                                       QStringLiteral("dropCap"),
                                        QStringLiteral("align"), QStringLiteral("bold"),
                                        QStringLiteral("italic"), QStringLiteral("underline"),
                                        QStringLiteral("strikethrough"), QStringLiteral("image"),
                                        QStringLiteral("pageSetup") } },
         { QStringLiteral("tools"),   { QStringLiteral("readMode"), QStringLiteral("focus"),
+                                       QStringLiteral("typewriter"),
                                        QStringLiteral("search"), QStringLiteral("readAloud"),
                                        QStringLiteral("repetitions") } },
         { QStringLiteral("media"),   { QStringLiteral("reminder"), QStringLiteral("immersiveSound") } },
         { QStringLiteral("worldbuilding"), { QStringLiteral("construtor"), QStringLiteral("pensario"),
-                                             QStringLiteral("refMenu"), QStringLiteral("statistics"),
+                                             QStringLiteral("ganchos"), QStringLiteral("refMenu"), QStringLiteral("statistics"),
                                              QStringLiteral("mira") } },
         { QStringLiteral("system"),  { QStringLiteral("themePanel"), QStringLiteral("settings"),
                                        QStringLiteral("fullscreen") } },
@@ -652,7 +721,7 @@ void TopToolbar::rebuildGroupLayout()
         for (const QString& bid : m_groupButtons.value(gid)) {
             QToolButton* b = m_buttonsById.value(bid);
             if (!b) continue;
-            if (m_rightBarButtons.contains(b)) { b->hide(); continue; }   // mora na RightBar
+            if (parkedButton(b)) { b->hide(); continue; }   // mora na RightBar (ou é a IA sem chave)
             g->addButton(b, bid);
         }
         g->refreshEmptyPlaceholder();
@@ -909,16 +978,14 @@ void TopToolbar::applyTypographyButtonMode()
         if (vertical) {
             fontButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
             fontButton->setText(QString());
-            fontButton->setToolTip(currentFontFamily);
+            refreshFontButtonLabel();
         } else {
             // Solta o tamanho fixo que o modo lateral impôs — no topo a largura
             // é livre, ela acompanha o nome da fonte.
             fontButton->setMinimumSize(0, 0);
             fontButton->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
             fontButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-            fontButton->setToolTip(QString());
-            fontButton->setText(currentFontFamily);
-            applyFontButtonStyle();
+            refreshFontButtonLabel();
         }
     }
 
@@ -1057,7 +1124,7 @@ void TopToolbar::applyRootStyle()
             "}").arg(Theme::accentDanger())));
     }
 
-    for (QLabel *badge : { readModeBadge, focusModeBadge, indentBadge }) {
+    for (QLabel *badge : { readModeBadge, focusModeBadge, indentBadge, dropCapBadge, typewriterBadge }) {
         if (!badge) continue;
         // Keep the theme's square corners, but cap the radius for this tiny badge.
         const int radius = qMin(Theme::controlRadius(), badge->width() / 2);
@@ -1373,16 +1440,21 @@ QRect TopToolbar::repetitionsButtonGlobalRect() const
     return anchorRect(repetitionsButton);
 }
 
+bool TopToolbar::parkedButton(QToolButton* b) const
+{
+    return m_rightBarButtons.contains(b) || (b == miraButton && !AiGate::enabled());
+}
+
 void TopToolbar::setProjectButtonsInRightBar(bool on)
 {
-    const QList<QToolButton*> project = { construtorButton, refMenuButton, pensarioButton,
+    const QList<QToolButton*> project = { construtorButton, refMenuButton, pensarioButton, ganchosButton,
                                           reminderButton, statisticsButton, miraButton };
     QSet<QToolButton*> want;
     if (on) want = QSet<QToolButton*>(project.begin(), project.end());
     if (want == m_rightBarButtons) return;
     m_rightBarButtons = want;
     if (m_editMode) setEditMode(false);
-    for (QToolButton* b : project) if (b) b->setVisible(!on);
+    for (QToolButton* b : project) if (b) b->setVisible(!on && (b != miraButton || AiGate::enabled()));
     if (ribbonActive()) rebuildRibbonPages();
     else rebuildGroupLayout();
     refreshLayout();
@@ -1508,6 +1580,59 @@ void TopToolbar::positionModeBadges()
         indentBadge->setVisible(indentButton && indentButton->isChecked());
         positionBadge(indentBadge, indentButton);
     }
+    if (dropCapBadge) {
+        dropCapBadge->setVisible(m_dropCapButton && DropCap::enabled());
+        positionBadge(dropCapBadge, m_dropCapButton);
+    }
+    if (typewriterBadge) {
+        typewriterBadge->setVisible(m_typewriterButton && TypewriterMode::enabled());
+        positionBadge(typewriterBadge, m_typewriterButton);
+    }
+}
+
+// Montado a cada abertura: a capitular também muda pelas Configurações.
+void TopToolbar::rebuildDropCapMenu()
+{
+    QMenu* menu = m_dropCapButton ? m_dropCapButton->menu() : nullptr;
+    if (!menu) return;
+    menu->clear();
+
+    QAction* on = menu->addAction(tr("Letra capitular"));
+    on->setCheckable(true);
+    on->setChecked(DropCap::enabled());
+    connect(on, &QAction::toggled, this, [](bool v) { DropCap::setEnabled(v); });
+    menu->addSeparator();
+
+    menu->addAction(tr("Fonte"))->setEnabled(false);
+    QAction* font = menu->addAction(DropCap::family() + QStringLiteral("…"));
+    font->setFont(QFont(DropCap::family(), menu->font().pointSize() + 1));
+    connect(font, &QAction::triggered, this, [this]() {
+        if (!m_dropCapPicker) {
+            m_dropCapPicker = new FontPickerPopup(this);
+            connect(m_dropCapPicker, &FontPickerPopup::fontSelected, this, [](const QString& fam) {
+                DropCap::setFamily(fam);
+                DropCap::setEnabled(true);   // escolheu a letra: é pra ver
+            });
+        }
+        static const QRegularExpression opticalSize(QStringLiteral("\\d+pt"));
+        QStringList families;
+        for (const QString& f : QFontDatabase::families())
+            if (!opticalSize.match(f).hasMatch() && f != DropCap::spacerFamily()) families << f;
+        families.removeDuplicates();
+        families.sort(Qt::CaseInsensitive);
+        m_dropCapPicker->setFontFamilies(families, DropCap::family());
+        m_dropCapPicker->showNear(QRect(m_dropCapButton->mapToGlobal(QPoint(0, 0)), m_dropCapButton->size()), m_barSide);
+    });
+
+    menu->addSeparator();
+    menu->addAction(tr("Tamanho"))->setEnabled(false);
+    for (const auto& s : { qMakePair(2, tr("2 linhas")), qMakePair(3, tr("3 linhas")) }) {
+        QAction* a = menu->addAction(s.second);
+        a->setCheckable(true);
+        a->setChecked(DropCap::lines() == s.first);
+        const int n = s.first;
+        connect(a, &QAction::triggered, this, [n]() { DropCap::setLines(n); });
+    }
 }
 
 // Pisca o badge do Pensário por alguns segundos e some sozinho — feedback de
@@ -1570,8 +1695,31 @@ void TopToolbar::setFontFamilies(const QStringList &families, const QString &cur
 {
     fontFamilies = families;
     currentFontFamily = current;
-    if (isVertical()) fontButton->setToolTip(currentFontFamily);
-    else { fontButton->setText(currentFontFamily); applyFontButtonStyle(); }
+    refreshFontButtonLabel();
+}
+
+void TopToolbar::setTrechoFontFamily(const QString &family)
+{
+    if (family == m_trechoFontFamily) return;
+    m_trechoFontFamily = family;
+    refreshFontButtonLabel();
+}
+
+// O botão mostra a fonte de onde o cursor está: a do trecho, se ele tiver uma
+// própria, senão a do projeto.
+void TopToolbar::refreshFontButtonLabel()
+{
+    if (!fontButton) return;
+    const bool trecho = !m_trechoFontFamily.isEmpty();
+    const QString shown = trecho ? m_trechoFontFamily : currentFontFamily;
+    if (isVertical()) {
+        fontButton->setToolTip(trecho ? tr("%1 (fonte deste trecho)").arg(shown) : shown);
+    } else {
+        fontButton->setText(shown);
+        fontButton->setToolTip(trecho ? tr("Fonte deste trecho. A do projeto é %1.").arg(currentFontFamily)
+                                      : QString());
+        applyFontButtonStyle();
+    }
 }
 
 void TopToolbar::setFontSize(qreal pt)
@@ -1801,7 +1949,8 @@ void TopToolbar::updateLineHeightButtonLabel()
 
 void TopToolbar::applyFontButtonStyle()
 {
-    QFont f(currentFontFamily, fontButtonPointSize(currentFontSize));
+    QFont f(m_trechoFontFamily.isEmpty() ? currentFontFamily : m_trechoFontFamily,
+            fontButtonPointSize(currentFontSize));
     f.setBold(true);
     fontButton->setFont(f);
 }

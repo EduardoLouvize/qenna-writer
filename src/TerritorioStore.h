@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QList>
 #include <QMap>
 #include <QObject>
@@ -98,6 +99,12 @@ public:
 
     // CRUD — territórios
     QString addTerritorio(const QString& name);
+    // Lugar provisório (Criador, galáxia): o astro que só foi clicado. Existe pra ficha abrir, mas não vai pro disco
+    // nem aparece em territorios(); a primeira coisa escrita nele faz virar de verdade (promoted).
+    QString addProvisional(const QString& name);
+    void renameProvisional(const QString& id, const QString& name);
+    bool isProvisional(const QString& id) const;
+    void promote(const QString& id) { findTerritorio(id); save(); emit changed(); }
     bool updateTerritorio(const QString& id, const QString& name);
     bool updateTerritorioContent(const QString& id, const QString& content);
     bool updateTerritorioAvatar(const QString& id, const QString& avatarDataUrl);
@@ -137,14 +144,20 @@ public:
 
 signals:
     void changed();
+    void promoted(const QString& id);   // o lugar provisório virou de verdade
 
 private:
     Territorio* findTerritorio(const QString& id);
     static Node* findNode(QList<Node>& nodes, const QString& id);
     static bool removeNodeRecursive(QList<Node>& nodes, const QString& id);
     QString sidecarPath() const;
+    // 3.0: a imagem do território mora em territorio-images/<id>.<ext>, não mais embutida no JSON.
+    // Em memória continua data URL (quem desenha não muda). Guarda o que já está no disco pra não regravar.
+    QString writeAvatarFile(const Territorio& t) const;   // "" = não deu, fica embutida
+    mutable QHash<QString, QPair<size_t, QString>> m_avatarOnDisk;   // id → (hash da data URL, caminho relativo)
 
     QString m_root;
     QList<Territorio> m_territorios;
+    QList<Territorio> m_provisional;
     QList<TerritorioLink> m_links;
 };

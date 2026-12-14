@@ -28,6 +28,7 @@ class QLineEdit;
 class QSlider;
 class QSpinBox;
 class QToolButton;
+class OnboardingTour;
 
 namespace galaxy { class Panel; class NewGalaxy; }
 
@@ -47,18 +48,31 @@ QString buildKindName(const QString& kind);   // "Castelo", "Vila", "Estrada"...
 class Panel : public QWidget {
     Q_OBJECT
 public:
+    static QString chromeQss();   // o visual das peças flutuantes (o Navegador do Criador de Mundos usa também)
     explicit Panel(QWidget* parent = nullptr);
     ~Panel() override;
     void setProjectRoot(const QString& root);
+    bool revealPlace(const QString& placeId);   // Criador de Mundos 3.0: abre o Explorar no território
+    void useTool(const QString& id);            // Mesa do cartógrafo do Criador: abre já com a ferramenta (brush, realm, build, names...)
     void setProjectLink(const ProjectLink& link);   // Explorar: o projeto (gavetas, grupos, Criador de Mundos)
+    void newMapWindow();   // a janela Novo mapa (o Criador de Mundos pede)
     void flushPending();                            // grava já o que estava esperando (o programa vai fechar)
+    // Dicas do Mapa (08/12/2026, Tutorial Lab 4): balões na primeira vez que o
+    // editor abre com um mundo. A MainWindow diz se elas ainda estão devendo.
+    std::function<bool()> tipsDue;
+    void startTips();
+    bool tipsRunning() const;
 
 signals:
+    // O "?" do cabeçalho: o passo a passo deste painel (10/12/2026).
+    void tipsRequested();
     void closeRequested();
+    void tipsFinished(bool completed);
 
 protected:
     void resizeEvent(QResizeEvent*) override;
     void showEvent(QShowEvent*) override;
+    void changeEvent(QEvent* e) override;
     void hideEvent(QHideEvent*) override;
     void closeEvent(QCloseEvent*) override;
     void keyPressEvent(QKeyEvent*) override;
@@ -76,6 +90,11 @@ private:
     };
 
     void buildUi();
+    // dicas (CartoTips.cpp)
+    void maybeStartTips();
+    bool tipsEscHasJob() const;
+    QRect tipRect(const QList<QWidget*>& ws) const;
+    QPointer<OnboardingTour> m_tips;
     void buildBrushCard();
     // docas das camadas (CartoPanelDocks.cpp)
     void buildRealmCard();
@@ -109,6 +128,7 @@ private:
 
     // mapas
     void ensureMap();
+    void followActive();   // o Criador de Mundos criou ou trocou de mapa: este acompanha
     void openMap(const QString& id);
     void newMap(World w, const QString& name, bool bare);
     void newBlankMap();

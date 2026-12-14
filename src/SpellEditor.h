@@ -6,6 +6,7 @@
 #include <QSet>
 #include <QTextCursor>
 #include <QTextEdit>
+#include <QVector>
 #include <functional>
 
 #include "NameAutocorrect.h"
@@ -37,6 +38,12 @@ public:
     // Em roteiro, a margem cresce dos dois lados até sobrar a coluna de 60
     // caracteres da página-padrão (senão o diálogo esparrama na tela larga).
     void setPageMargins(int left, int top, int right, int bottom);
+    // Penina Typist: a linha que se escreve fica na altura da máquina.
+    // extraTop = respiro a mais em cima (documento curto: o papel ainda está
+    // entrando); bottom >= 0 troca o de baixo (a área de texto acaba no rolo).
+    void setTypistInset(int extraTop, int bottom);
+    int typistTop() const { return m_typistTop; }
+    int typistBottom() const { return m_typistBottom; }
 
     // Modo de página (o "Layout de Impressão" do Word): o texto corre em folhas
     // de altura fixa (A4 na largura da página), com um vão entre elas. Quem
@@ -138,6 +145,8 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
+    void inputMethodEvent(QInputMethodEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
     void insertFromMimeData(const QMimeData* source) override;
     void resizeEvent(QResizeEvent* event) override;
@@ -171,12 +180,21 @@ private:
     QTextCursor m_typedBlock;
     bool m_uppercasing = false;
     QMargins m_pageMargins;
+    int m_typistTop = 0;
+    int m_typistBottom = -1;
     bool m_pageMode = false;
     bool m_fixingMargin = false;
     bool m_adjustingRange = false;
     QColor m_paperColor = Qt::white;
     void paintPaper(QPainter& p, const QRect& area);
     void extendScrollToLastPage();
+    // Modo máquina de escrever (TypewriterMode): a rolagem vai meia tela além de
+    // cada ponta e a linha do cursor é puxada pro meio depois de cada tecla.
+    bool typewriterOn() const;
+    int typewriterReach() const { return viewport()->height() / 2; }
+    void typewriterCenter(bool animate = true);
+    void typewriterToggled();
+    class QVariantAnimation* m_twAnim = nullptr;
     // O Qt às vezes perde o aviso da altura final de um documento grande (fica
     // pendente e uma mudança pequena logo depois o cancela): a rolagem parava
     // antes do fim, com texto embaixo, até a próxima edição. Confere e reenvia.
@@ -189,6 +207,10 @@ private:
     std::function<void()> m_beforePaint;
     std::function<void(QPainter&, const QRect&)> m_underlay;
     QList<QPair<QRect, QString>> m_overlayTips;
+    // Onde a letra capitular foi desenhada da última vez (pra limpar quando ela muda).
+    QVector<QRect> m_dropCapRects;
+    QVector<QRgb> m_dropCapColors;
+    void paintDropCaps(const QRect& area);
 
     QStringList m_autocorrectSource;
     NameAutocorrect m_autocorrect;

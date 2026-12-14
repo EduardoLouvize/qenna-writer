@@ -1,10 +1,19 @@
 #include "SpellHighlighter.h"
 
+#include "DropCap.h"
 #include "SpellChecker.h"
+#include "Theme.h"
+#include "Typist.h"
 
 #include <QColor>
+#include <QFontMetricsF>
 #include <QRegularExpressionMatchIterator>
+#include <QTextBlock>
+#include <QTextLayout>
 #include <QTextDocument>
+#include <QVarLengthArray>
+
+#include <cmath>
 
 SpellHighlighter::SpellHighlighter(QTextDocument* doc, SpellChecker* checker, QObject* parent)
     : QSyntaxHighlighter(doc)
@@ -19,6 +28,82 @@ SpellHighlighter::SpellHighlighter(QTextDocument* doc, SpellChecker* checker, QO
 
     if (m_checker) {
         connect(m_checker, &SpellChecker::changed, this, [this]() { rehighlight(); });
+    }
+}
+
+void SpellHighlighter::setTypistAware(bool on)
+{
+    if (m_typistAware == on) return;
+    m_typistAware = on;
+    if (on) {
+        connect(Typist::Notifier::instance(), &Typist::Notifier::lookChanged, this, &SpellHighlighter::refreshTypist);
+        connect(Theme::Manager::instance(), &Theme::Manager::themeChanged, this, &SpellHighlighter::refreshTypist);
+    } else {
+        disconnect(Typist::Notifier::instance(), nullptr, this, nullptr);
+        disconnect(Theme::Manager::instance(), nullptr, this, nullptr);
+    }
+    refreshTypist();
+}
+
+void SpellHighlighter::setTypistInk(const QColor& ink)
+{
+    m_baseInk = ink;
+    refreshTypist();
+}
+
+// Liga/desliga (ou a tinta mudou com a cor da folha): refaz as letras.
+void SpellHighlighter::refreshTypist()
+{
+    const bool on = m_typistAware && Typist::jitterActive();
+    const QColor ink = !on ? QColor() : m_baseInk.isValid() ? m_baseInk : QColor(Theme::editorTextColor());
+    if (on == m_typistOn && ink == m_typistInk) return;
+    m_typistOn = on;
+    m_typistInk = ink;
+    rehighlight();
+}
+
+void SpellHighlighter::applyTypist(const QString& text)
+{
+    if (!m_typistOn || text.isEmpty()) return;
+    // A tinta varia só onde o texto está na cor do tema (o app grava essa cor
+    // no texto todo); cor escolhida pela pessoa e marca-texto ficam como estão.
+    QVarLengthArray<bool, 256> own(text.size());
+    std::fill(own.begin(), own.end(), false);
+    const QTextBlock blk = currentBlock();
+    const QRgb inkRgb = m_typistInk.rgb();
+    for (auto fi = blk.begin(); !fi.atEnd(); ++fi) {
+        const QTextFragment frag = fi.fragment();
+        if (!frag.isValid()) continue;
+        const QTextCharFormat cf = frag.charFormat();
+        const bool themed = !cf.hasProperty(QTextFormat::ForegroundBrush)
+                            || (cf.foreground().style() == Qt::SolidPattern && cf.foreground().color().rgb() == inkRgb);
+        const bool marked = cf.background().style() != Qt::NoBrush && cf.background().color().alpha() > 0;
+        if (themed && !marked) continue;
+        const int a = qMax(0, frag.position() - blk.position()), b = qMin(int(text.size()), a + frag.length());
+        for (int i = a; i < b; ++i) own[i] = true;
+    }
+    auto hash = [](double n) {
+        const double h = std::sin(n * 12.9898 + 4.1) * 43758.5453;
+        return h - std::floor(h);
+    };
+    // Como no Lab: a altura e a tinta de cada letra vêm da posição na linha e
+    // da letra (a mesma letra no mesmo lugar sai sempre igual; editar um
+    // parágrafo não mexe nos outros).
+    ushort prev = 0;
+    for (int i = 0; i < text.size(); ++i) {
+        const QChar ch = text.at(i);
+        if (ch.isSpace()) { prev = ch.unicode(); continue; }
+        const double a = hash(i * 3.1 + ch.unicode()), b = hash(i * 7.7 + 1 + prev * 0.37);
+        QTextCharFormat f = format(i);
+        f.setVerticalAlignment(QTextCharFormat::AlignBaseline);
+        f.setBaselineOffset((b - 0.5) * 5.0);
+        if (!own[i] && !f.hasProperty(QTextFormat::ForegroundBrush)) {
+            QColor c = m_typistInk;
+            c.setAlphaF(m_typistInk.alphaF() * (0.72 + a * 0.28));
+            f.setForeground(c);
+        }
+        setFormat(i, 1, f);
+        prev = ch.unicode();
     }
 }
 
@@ -46,17 +131,113 @@ void SpellHighlighter::highlightBlock(const QString& text)
         setFormat(frag.position() - blk.position(), frag.length(), fmt);
     }
 
-    if (!m_enabled || m_suspended || !m_checker || !m_checker->isEnabled()) return;
-    if (text.isEmpty()) return;
-    if (m_gate && !m_gate(blk)) return;
-
-    auto it = m_wordRe.globalMatch(text);
-    while (it.hasNext()) {
-        const QRegularExpressionMatch match = it.next();
-        const QString word = match.captured(0);
-        if (word.isEmpty()) continue;
-        if (!m_checker->isCorrect(word)) {
-            setFormat(match.capturedStart(), match.capturedLength(), m_errorFormat);
+    if (m_suspended) return;
+    if (m_enabled && m_checker && m_checker->isEnabled() && !text.isEmpty() && (!m_gate || m_gate(blk))) {
+        auto it = m_wordRe.globalMatch(text);
+        while (it.hasNext()) {
+            const QRegularExpressionMatch match = it.next();
+            const QString word = match.captured(0);
+            if (word.isEmpty()) continue;
+            if (!m_checker->isCorrect(word)) {
+                setFormat(match.capturedStart(), match.capturedLength(), m_errorFormat);
+            }
         }
+    }
+    // Por último: as letras da máquina se juntam ao que já foi marcado.
+    applyTypist(text);
+    applyDropCap(text);
+}
+
+// A primeira letra do capítulo cresce e sobe acima da linha (DropCap, "Elevada").
+// Na máquina de escrever não tem letra grande: lá fica desligada.
+void SpellHighlighter::applyDropCap(const QString& text)
+{
+    if (m_typistOn || !m_dropCapGate || !DropCap::enabled()) return;
+    const QTextBlock blk = currentBlock();
+    if (!m_dropCapGate(blk)) return;
+    int start = 0, length = 0;
+    if (!DropCap::span(text, &start, &length)) return;
+
+    // O tamanho do corpo onde a letra está (formato do trecho, senão o do documento).
+    QFont body = document()->defaultFont();
+    for (auto fi = blk.begin(); !fi.atEnd(); ++fi) {
+        const QTextFragment frag = fi.fragment();
+        if (!frag.isValid()) continue;
+        const int a = frag.position() - blk.position();
+        if (start >= a && start < a + frag.length()) {
+            body = frag.charFormat().font().resolve(body);
+            break;
+        }
+    }
+    const qreal k = DropCap::scale();
+    const bool px = body.pixelSize() > 0;
+    const auto sized = [&](QFont f, qreal factor) {
+        if (px) f.setPixelSize(qMax(1, qRound(body.pixelSize() * factor)));
+        else f.setPointSizeF(body.pointSizeF() * factor);
+        return f;
+    };
+    QFont big = sized(body, k);
+    big.setFamilies(QStringList{ DropCap::family() });
+    const QString capText = text.mid(start, length);
+    const QFontMetricsF bodyFm(body), bigFm(big);
+
+    // Quanto a letra sobe acima do texto normal. A entrelinha proporcional
+    // multiplica a linha inteira, então a reserva é dividida por ela: a linha
+    // cresce no total o mesmo tanto que a letra pede (como no navegador), e a
+    // letra pode passar um pouco do topo da linha.
+    const qreal glyphTop = -bigFm.tightBoundingRect(capText).top();
+    const qreal rise = qMax<qreal>(0, glyphTop - bodyFm.ascent());
+    const QTextBlockFormat bf = blk.blockFormat();
+    const qreal spacing = bf.lineHeightType() == QTextBlockFormat::ProportionalHeight && bf.lineHeight() > 100
+        ? bf.lineHeight() / 100.0 : 1.0;
+    // ...mas só até onde há espaço vazio acima: no começo do documento o que
+    // passasse da margem seria cortado; depois de outro parágrafo (a abertura
+    // de capítulo no livro), a letra não pode encostar no texto de cima.
+    // (O Qt ignora a margem de cima do primeiro parágrafo e, entre dois
+    // parágrafos, usa só a maior das duas margens.)
+    qreal room = 0;
+    const QTextBlock above = blk.previous();
+    if (!above.isValid()) {
+        room = document()->documentMargin();
+    } else {
+        const QTextBlockFormat af = above.blockFormat();
+        room = qMax(bf.topMargin(), af.bottomMargin());
+        const QTextLayout* al = above.layout();
+        if (al && al->lineCount() > 0 && af.lineHeightType() == QTextBlockFormat::ProportionalHeight
+            && af.lineHeight() > 100)
+            room += al->lineAt(al->lineCount() - 1).height() * (af.lineHeight() / 100.0 - 1);
+    }
+    room = qMax<qreal>(0, room - 3);
+    const qreal reserve = qMax(rise / spacing, rise - room);
+
+    // A reserva é o próprio caractere numa fonte vazia (DropCap::spacerFamily),
+    // que não desce abaixo da linha de base: assim só o alto da linha cresce.
+    QFont holder = body;
+    holder.setFamilies(QStringList{ DropCap::spacerFamily() });
+    const qreal holderAscent = QFontMetricsF(holder).ascent();
+    const qreal holderFactor = holderAscent > 0 ? qMax<qreal>(1, (bodyFm.ascent() + reserve) / holderAscent) : 1;
+    holder = sized(holder, holderFactor);
+    const QFontMetricsF holderFm(holder);
+    const qreal gap = bigFm.height() * 0.03;
+
+    for (int i = start; i < start + length; ++i) {
+        const QString ch = text.mid(i, 1);
+        QTextCharFormat f = format(i);
+        f.setVerticalAlignment(QTextCharFormat::AlignBaseline);
+        f.setBaselineOffset(0);
+        f.setFontFamilies(holder.families());
+        if (px) f.setProperty(QTextFormat::FontPixelSize, holder.pixelSize());
+        else f.setFontPointSize(holder.pointSizeF());
+        // O espaço que o caractere ocupa vira o da letra grande.
+        const qreal advance = bigFm.horizontalAdvance(ch) + (i == start + length - 1 ? gap : 0);
+        f.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+        f.setFontLetterSpacing(advance - holderFm.horizontalAdvance(ch));
+        f.setForeground(Qt::transparent);
+        if (i == start) {
+            f.setProperty(DropCap::MarkProperty, true);
+            f.setProperty(DropCap::FontProperty, big);
+            f.setProperty(DropCap::TextProperty, capText);
+        }
+        setFormat(i, 1, f);
     }
 }

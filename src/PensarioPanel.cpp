@@ -284,7 +284,7 @@ void PensarioPanel::buildUi()
     m_mapBtn = new QToolButton(m_header);
     m_mapBtn->setObjectName(QStringLiteral("pnMapBtn"));
     m_mapBtn->setCursor(Qt::PointingHandCursor);
-    m_mapBtn->setToolTip(tr("Mapa-múndi"));
+    m_mapBtn->setToolTip(tr("Mapa-múndi (Shift+F4)"));
     m_mapBtn->setFixedSize(28, 28);
     m_mapBtn->setIconSize(QSize(18, 18));
     connect(m_mapBtn, &QToolButton::clicked, this, &PensarioPanel::openMapPanel);
@@ -303,6 +303,15 @@ void PensarioPanel::buildUi()
         applyStyleLayout();
     });
     headLay->addWidget(m_glossaryBtn);
+
+    auto* tipsBtn = new QToolButton(m_header);
+    tipsBtn->setObjectName(QStringLiteral("pnClose"));
+    tipsBtn->setText(QStringLiteral("?"));
+    tipsBtn->setCursor(Qt::PointingHandCursor);
+    tipsBtn->setToolTip(tr("Passo a passo do Pensário"));
+    tipsBtn->setFixedSize(28, 28);
+    connect(tipsBtn, &QToolButton::clicked, this, &PensarioPanel::tipsRequested);
+    headLay->addWidget(tipsBtn);
 
     m_closeBtn = new QToolButton(m_header);
     m_closeBtn->setObjectName(QStringLiteral("pnClose"));
@@ -740,6 +749,7 @@ QWidget* PensarioPanel::buildNamesPage()
     ctrlRow->setSpacing(6);
     m_styleCombo = new QComboBox(page);
     m_styleCombo->setObjectName(QStringLiteral("pnStyleCombo"));
+    m_styleCombo->setAccessibleName(tr("Estilo"));
     m_styleCombo->setCursor(Qt::PointingHandCursor);
     ctrlRow->addWidget(m_styleCombo, 1);
     m_genBtn = new QToolButton(page);

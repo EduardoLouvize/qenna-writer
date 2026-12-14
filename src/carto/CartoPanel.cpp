@@ -8,6 +8,7 @@
 #include "CartoIcons.h"
 #include "CartoImage.h"
 #include "CartoRing.h"
+#include "../OnboardingTour.h"
 #include "../SheetDialogs.h"
 #include "../galaxy/GalaxyNewGalaxy.h"
 #include "../galaxy/GalaxyPanel.h"
@@ -177,6 +178,7 @@ void Panel::openGalaxy(const QString& id)
     if (m_saveTimer->isActive()) saveNow();
     const int i = m_store.indexOf(id);
     if (i < 0) return;
+    if (m_tips) delete m_tips.data();   // a galáxia tem ferramentas próprias: as dicas do Mapa saem (voltam depois)
     dropEarth();
     m_mapId = id;
     m_store.setActiveId(id);
@@ -218,6 +220,7 @@ void Panel::openNewGalaxy(bool regen)
 // a lista de mapas e as ações, iguais nos dois lados (Terra e Galáxia)
 void Panel::fillMapList(QMenu& menu)
 {
+    m_store.refresh();
     for (const MapMeta& m : m_store.maps()) {
         QAction* a = menu.addAction(m.name);
         a->setCheckable(true);
@@ -357,7 +360,13 @@ void Panel::buildUi()
     m_exportBtn->setCheckable(true);
     connect(m_exportBtn, &QToolButton::clicked, this, [this]() { m_export->setVisible(!m_export->isVisible()); positionOverlays(); syncUi(); });
     m_helpBtn = makeBtn(this, QStringLiteral("galHelp"), tr("Como usar o Mapa"));
-    connect(m_helpBtn, &QToolButton::clicked, this, [this]() { if (m_openHelp) m_openHelp(QStringLiteral("mapa")); });
+    connect(m_helpBtn, &QToolButton::clicked, this, [this]() {
+        QMenu menu(m_helpBtn);
+        QAction* tips = menu.addAction(tr("Passo a passo do Mapa"), this, &Panel::tipsRequested);
+        tips->setEnabled(m_hasWorld && !m_galaxyOpen);   // as dicas são do mapa aberto
+        menu.addAction(tr("Abrir na Ajuda"), this, [this]() { if (m_openHelp) m_openHelp(QStringLiteral("mapa")); });
+        menu.exec(m_helpBtn->mapToGlobal(QPoint(m_helpBtn->width(), 0)));
+    });
 
     // Astrolábio + pílulas da hora e da ferramenta
     m_astro = new Astrolabe(this);
@@ -432,9 +441,9 @@ void Panel::buildUi()
     buildExportCard();
     // Novo mapa (29/10): no primeiro mapa do projeto, no "Novo mapa…" e no "Regenerar mapa"
     m_newMap = new NewMap(this);
-    m_newMap->accepted = [this](const NewMapChoice& c, NewMap::Mode mode) { m_firstRun = false; leaveGalaxy(); applyNewMap(c, mode != NewMap::Mode::New); };
+    m_newMap->accepted = [this](const NewMapChoice& c, NewMap::Mode mode) { m_firstRun = false; leaveGalaxy(); applyNewMap(c, mode != NewMap::Mode::New); maybeStartTips(); };
     m_newMap->wantGalaxy = [this]() { openNewGalaxy(false); };
-    m_newMap->dismissed = [this]() { m_canvas->setFocus(); syncUi(); };
+    m_newMap->dismissed = [this]() { m_canvas->setFocus(); syncUi(); maybeStartTips(); };
 
     m_ring = new Ring(this);
     m_ring->setItems({
@@ -681,11 +690,11 @@ void Panel::buildSettings()
     m_settings->hide();
 }
 
-void Panel::applyTheme()
+QString Panel::chromeQss()
 {
     const QColor a = Theme::toColor(Theme::accentDefault());
     const QString soft = QStringLiteral("rgba(%1,%2,%3,0.18)").arg(a.red()).arg(a.green()).arg(a.blue());
-    setStyleSheet(Theme::qss(QStringLiteral(
+    return Theme::qss(QStringLiteral(
         "QWidget#cartoPanel { background: %8; }"
         "QFrame[cartoFloat=\"true\"], QFrame#cartoCard { background: %1; border: 1px solid %2; border-radius: 12px; }"
         "QFrame#cartoDock { background: transparent; border: none; }"
@@ -745,7 +754,12 @@ void Panel::applyTheme()
         "QSlider::handle:horizontal { background: %1; border: 2px solid %5; width: 12px; height: 12px; margin: -6px 0; border-radius: 8px; }"
     ).arg(Theme::panelBackground(), Theme::panelBorder(), Theme::textPrimary(), Theme::hoverOverlay(), Theme::accentDefault(),
           Theme::textMuted(), Theme::textBright(), QStringLiteral("#1a3d58"), soft)
-     .arg(Theme::disabledText(), Theme::inputBackground(), Theme::readableTextOn(a).name())));
+     .arg(Theme::disabledText(), Theme::inputBackground(), Theme::readableTextOn(a).name()));
+}
+void Panel::applyTheme()
+{
+    const QColor a = Theme::toColor(Theme::accentDefault());
+    setStyleSheet(chromeQss());
     const QColor muted = Theme::toColor(Theme::textMuted()), ink = Theme::toColor(Theme::textPrimary());
     for (const auto& [btn, name] : m_icons) btn->setIcon(icon(name, muted, a));
     if (m_toolBtn) m_toolBtn->setIcon(icon(QStringLiteral("ring"), ink, a));
@@ -974,7 +988,38 @@ void Panel::setProjectLink(const ProjectLink& link)
 void Panel::showEvent(QShowEvent*)
 {
     positionOverlays();
+    followActive();
     ensureMap();
+    maybeStartTips();
+}
+void Panel::changeEvent(QEvent* e)
+{
+    QWidget::changeEvent(e);
+    if (e->type() == QEvent::ActivationChange && isActiveWindow() && isVisible()) QTimer::singleShot(0, this, &Panel::followActive);
+}
+void Panel::followActive()
+{
+    if (m_store.projectRoot().isEmpty() || (!m_hasWorld && !m_galaxyOpen)) return;
+    m_store.refresh();
+    const QString id = m_store.activeId();
+    if (id.isEmpty() || id == m_mapId || m_store.indexOf(id) < 0) return;
+    if (m_firstRun) {   // o mapa em branco de fundo da primeira janela não fica pra trás
+        m_firstRun = false;
+        m_saveTimer->stop();
+        m_canvas->waitIdle();
+        flushSaves();
+        m_newMap->hide();
+        m_newGalaxy->hide();
+        m_store.removeMap(m_mapId);
+        m_store.setActiveId(id);
+    } else if (m_saveTimer->isActive()) saveNow();
+    leaveGalaxy();
+    openMap(id);
+}
+void Panel::newMapWindow()
+{
+    ensureMap();
+    if (!m_firstRun) openNewMap(NewMap::Mode::New);
 }
 
 void Panel::ensureMap()
@@ -1088,8 +1133,11 @@ void Panel::saveNow()
     m_savePool->start([job]() { writeSave(*job); });
 }
 
-void Panel::hideEvent(QHideEvent*)
+void Panel::hideEvent(QHideEvent* e)
 {
+    // Fechou o Mapa no meio das dicas: elas saem junto, sem contar como vistas
+    // (voltam na próxima vez). Minimizar não conta.
+    if (!e->spontaneous() && m_tips) delete m_tips.data();
     setPlaying(false);
     if (m_saveTimer->isActive()) saveNow();
     if (m_galaxyOpen) m_galaxy->saveNow();
@@ -1181,6 +1229,12 @@ void Panel::deleteSelected()
             });
         }
     }
+}
+
+void Panel::useTool(const QString& id)
+{
+    if (!m_canvas || id.isEmpty()) return;
+    setTool(id);
 }
 
 void Panel::setTool(const QString& id)
@@ -1498,3 +1552,21 @@ bool Panel::eventFilter(QObject* o, QEvent* e)
 }
 
 } // namespace carto
+
+// Criador de Mundos 3.0: "ver no mapa" na ficha de um lugar.
+bool carto::Panel::revealPlace(const QString& placeId)
+{
+    if (m_galaxy && m_galaxy->isOpen()) { m_galaxy->revealPlace(placeId); return true; }   // galáxia: vai até o astro do lugar
+    // Só liga o Explorar se o território está mesmo neste mapa (o Pe achou o Explorar
+    // aberto em cima de um mapa vazio quando o projeto não tinha mapa).
+    if (!m_explore || !m_hasWorld || !m_doc.hasContent()) {
+        flash(tr("Este mapa ainda está vazio. Desenhe o território aqui pra usar o \"ver no mapa\"."));
+        return false;
+    }
+    if (!m_explore->hasPlace(placeId)) {
+        flash(tr("Esse território não está no mapa aberto. Abra o mapa onde ele foi desenhado."));
+        return false;
+    }
+    setTool(QStringLiteral("explore"));
+    return m_explore->revealPlace(placeId);
+}

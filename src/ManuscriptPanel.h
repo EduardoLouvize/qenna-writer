@@ -60,6 +60,8 @@ public:
     };
 
     explicit ManuscriptPanel(ProjectModel* model, QWidget* parent = nullptr);
+    // Troca de estilo pelo índice do enum (o teste QENNA_SMOKE_SCENEBTN fotografa todos).
+    void setStyleIndex(int index) { if (index >= 0 && index <= int(Style::Frames)) setStyle(Style(index)); }
 
     void open();
     void closePanel();
@@ -98,11 +100,15 @@ public:
     QColor povColorFor(const QString& manuscriptId, const QString& elementId) const;
 
 signals:
+    // O "?" do cabeçalho: o passo a passo deste painel (10/12/2026).
+    void tipsRequested();
     // Uma ferramenta foi ligada ou desligada no menu da gaveta.
     void toolsChanged();
     void chapterActivated(QString manuscriptId, QString chapterId);
     void sceneActivated(QString manuscriptId, QString chapterId, int sceneIndex);
     void newChapterRequested(QString manuscriptId);
+    // "Nova cena" (09/12/2026): a quebra de cena onde o cursor está no editor.
+    void newSceneRequested();
     void newManuscriptRequested();
     void renameManuscriptRequested(QString manuscriptId);
     void deleteManuscriptRequested(QString manuscriptId);
@@ -205,6 +211,9 @@ private:
     QWidget* makeListSceneRow(const Chapter& c, int sceneIdx, const QColor& partColor);
     QWidget* makePartHeader(const ManuscriptPart& part, int chapterCount, int words);
     QWidget* makeAddRow(const QString& text, const QString& kind);
+    // Linha "+ Nova cena" ao lado do "+ Novo capítulo" (nullptr no roteiro).
+    QWidget* makeNewSceneRow();
+    QString newSceneTip() const;
     QWidget* wrapInPart(QWidget* row, const QColor& partColor);
     QWidget* makeStatusDot(const Chapter& c);
     QWidget* makeVariationBadge(const Chapter& c, int sceneIdx);
@@ -341,6 +350,9 @@ private:
     void applyHeaderStyles();
     void clearLayout(class QLayout* lay);
 
+    // Roteiro (07/12): a gaveta diz roteiro e sequência em vez de livro e
+    // capítulo, pra quem escolheu roteiro não achar que errou na criação.
+    bool isScript() const;
     ProjectModel* m_model;
     DialogueStore* m_dialogueStore = nullptr;
     WordCounter* m_wordCounter = nullptr;
@@ -360,6 +372,7 @@ private:
     QToolButton* m_addMsBtn = nullptr;
     QWidget* m_actionBar = nullptr;
     QPushButton* m_createChapterBtn = nullptr;
+    QPushButton* m_createSceneBtn = nullptr;
     QList<QToolButton*> m_headerIconBtns;
     QWidget* m_rail = nullptr;
     QVBoxLayout* m_railLayout = nullptr;

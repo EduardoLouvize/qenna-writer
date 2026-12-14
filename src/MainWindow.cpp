@@ -68,6 +68,7 @@
 #include <QTextImageFormat>
 #include <QTextLength>
 #include <QHash>
+#include "OnboardingTour.h"
 #include <QUrl>
 #include <QDesktopServices>
 #include <QWidget>
@@ -88,6 +89,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonDocument>
 #include <QUuid>
 #ifdef Q_OS_WIN
 #include <windows.h>   // CREATE_NO_WINDOW, ao soltar o instalador de update
@@ -112,6 +114,7 @@
 #include "DialogueDetector.h"
 #include "DocCache.h"
 #include "BookSeams.h"
+#include "DropCap.h"
 #include "DrawerCreateDialog.h"
 #include "DrawerQuickPopup.h"
 #include "WindowChrome.h"
@@ -149,6 +152,7 @@
 #include "NotesStore.h"
 #include "MapPinsStore.h"
 #include "SceneUtils.h"
+#include "ColorVision.h"
 #include "ScreenplayFormat.h"
 #include "AmbienceManager.h"
 #include "AmbiencePanel.h"
@@ -158,9 +162,13 @@
 #include "ConstrutorStore.h"
 #include "TerritorioMentionAddPopup.h"
 #include "TerritorioStore.h"
+#include "WorldStore.h"
+#include "CriadorWindow.h"
 #include "TerritorioWindow.h"
 #include "HelpPanel.h"
 #include "StatsPanel.h"
+#include "GanchoPopup.h"
+#include "GanchosPanel.h"
 #include "GlossaryStore.h"
 #include "GlossaryIndex.h"
 #include "GlossaryInText.h"
@@ -182,6 +190,7 @@
 #include "GroupsPanel.h"
 #include "MarkerHoverPopup.h"
 #include "AIChatPanel.h"
+#include "AiGate.h"
 #include "AISelectionChat.h"
 #include "MiraPersonality.h"
 #include "MarkerPickPopup.h"
@@ -195,6 +204,9 @@
 #include "ThemeWelcome.h"
 #include "SpellChecker.h"
 #include "SpellEditor.h"
+#include "TrechoFont.h"
+#include "TypistOverlay.h"
+#include "TypistSound.h"
 #include "SpellHighlighter.h"
 #include "BackupService.h"
 #include "RenameDialog.h"
@@ -867,6 +879,16 @@ MainWindow::MainWindow(QWidget *parent)
             && (!s.value(QStringLiteral("recentProjects/list")).toStringList().isEmpty()
                 || s.contains(QStringLiteral("theme/currentId"))))
             s.setValue(QStringLiteral("onboarding/themeChosen"), true);
+        // Passeio de boas-vindas (07/12/2026): quem já usava o Qenna quando ele
+        // chegou não é perguntado (acha o passeio na Ajuda). A marca "known" só
+        // é gravada uma vez, no primeiro boot com o passeio: assim quem é novo
+        // e disse "Agora não" continua sendo perguntado no projeto seguinte.
+        if (!s.contains(QStringLiteral("onboarding/tourKnown"))) {
+            if (!s.value(QStringLiteral("recentProjects/list")).toStringList().isEmpty()
+                || s.contains(QStringLiteral("theme/currentId")))
+                s.setValue(QStringLiteral("onboarding/tourSeen"), true);
+            s.setValue(QStringLiteral("onboarding/tourKnown"), true);
+        }
     }
     baseWindowTitle = tr("Qenna Writer");
     setWindowTitle(baseWindowTitle);
@@ -1026,6 +1048,7 @@ void MainWindow::setupEditor()
         new RelevoController(toolbar);
     }
     drawerListPanel = new DrawerListPanel(projectModel, this);
+    connect(drawerListPanel, &DrawerListPanel::tipsRequested, this, [this]() { showPanelTips(QStringLiteral("personagens")); });
     // Busca dentro da gaveta: precisa do cache (documento aberto tem a versão
     // mais nova, ainda não salva) e da raiz do projeto (pra ler o resto).
     drawerListPanel->setDocCache(docCache);
@@ -1047,48 +1070,65 @@ void MainWindow::setupEditor()
         for (const QString& n : names)
             (*out)[n.toLower()] = CharPresenceResult{};
 
-        // Tokeniza nomes: partes >= 3 chars usadas na busca por palavra-limite
-        QHash<QString, QStringList> nameTokens;
+        // Presença com a MESMA regra do editor (09/12/2026). Antes era uma busca à parte (o nome
+        // duas vezes na mesma cena, sem apelido, sem narrador, sem as marcas do cabeçalho): num livro
+        // de muito diálogo, em que o nome quase não é escrito, todo mundo dava 0% enquanto o editor
+        // mostrava a personagem no capítulo. Agora o capítulo conta se:
+        //   - a ficha está marcada nele (automática ou à mão, o que o cabeçalho mostra), ou
+        //   - um gatilho (nome, pedaço do nome, apelido) aparece escrito como nome kThreshold vezes, ou
+        //   - é o narrador e o capítulo tem texto;
+        // e não conta se o usuário tirou a ficha dali ou mandou "nunca".
+        // A cena conta pela marca dela ou pelo nome escrito nela, igual à derivação por cena do editor.
+        const QList<Element> allElements = elementsStore ? elementsStore->elements() : QList<Element>();
+        const QSet<QString> shared = CharacterDetector::sharedNameParts(allElements);
+        struct Probe {
+            QString key;      // nome em minúsculas (chave do resultado)
+            QString id;       // ficha (vazio = nome solto, sem ficha)
+            bool narrator = false;
+            QVector<QRegularExpression> regexes;
+        };
+        QVector<Probe> probes;
         for (const QString& n : names) {
-            const QString nl = n.toLower();
-            QStringList toks;
-            const QRegularExpression wsRe(QStringLiteral("\\s+"));
-            for (const QString& t : nl.split(wsRe, Qt::SkipEmptyParts))
-                if (t.size() >= 3) toks.append(t);
-            if (!toks.isEmpty()) nameTokens[nl] = toks;
+            Probe pr;
+            pr.key = n.toLower();
+            const Element* el = nullptr;
+            for (const Element& e : allElements)
+                if (e.type == QStringLiteral("character") && e.name.compare(n, Qt::CaseInsensitive) == 0) { el = &e; break; }
+            QStringList tokens;
+            if (el) {
+                pr.id = el->id;
+                pr.narrator = el->narrator;
+                tokens = CharacterDetector::buildTokens(*el, shared);
+            } else {
+                Element tmp;
+                tmp.name = n;
+                tokens = CharacterDetector::buildTokens(tmp, shared);
+            }
+            for (const QString& t : tokens) pr.regexes.append(CharacterDetector::tokenRegex(t));
+            if (pr.regexes.isEmpty() && !pr.narrator && pr.id.isEmpty()) continue;
+            probes.append(pr);
         }
 
-        // Strip HTML simples para obter texto plano
         const QRegularExpression tagRe(QStringLiteral("<[^>]+>"));
         auto stripHtml = [&](const QString& html) -> QString {
             QString t = html;
+            t.replace(QRegularExpression(QStringLiteral("</p>|<br\\s*/?>"), QRegularExpression::CaseInsensitiveOption),
+                      QStringLiteral("\n"));
             t.remove(tagRe);
             t.replace(QStringLiteral("&nbsp;"), QStringLiteral(" "));
             t.replace(QStringLiteral("&amp;"),  QStringLiteral("&"));
             t.replace(QStringLiteral("&lt;"),   QStringLiteral("<"));
             t.replace(QStringLiteral("&gt;"),   QStringLiteral(">"));
-            return t.toLower();
+            t.replace(QStringLiteral("&quot;"), QStringLiteral("\""));
+            t.replace(QStringLiteral("&#39;"),  QStringLiteral("'"));
+            return t;   // com maiúsculas: o nome conta só escrito como nome
         };
-
-        // Conta quantas vezes o token aparece como palavra inteira no texto
-        // (não só "aparece ou não" — ver kMinMentions abaixo).
-        auto countTokenInText = [](const QString& tok, const QString& text) -> int {
-            int count = 0;
-            int pos = 0;
-            while ((pos = text.indexOf(tok, pos)) != -1) {
-                const bool prevOk = (pos == 0 || !text[pos - 1].isLetterOrNumber());
-                const bool nextOk = (pos + tok.size() >= text.size()
-                                     || !text[pos + tok.size()].isLetterOrNumber());
-                if (prevOk && nextOk) ++count;
-                ++pos;
-            }
-            return count;
+        auto named = [](const Probe& pr, const QString& text, int need) {
+            for (const QRegularExpression& re : pr.regexes)
+                if (CharacterDetector::countNamed(re, text, need) >= need) return true;
+            return false;
         };
-        // Uma menção isolada (citação de passagem, "fulano me contou que...")
-        // não basta pra confirmar presença — só conta se o nome aparecer pelo
-        // menos essa quantidade de vezes no trecho (cena, ou capítulo inteiro
-        // quando não há cenas). Heurística v1, não calibrada.
-        constexpr int kMinMentions = 2;
+        const QRegularExpression wsRe(QStringLiteral("\\s+"));
 
         for (const Chapter& ch : chapters) {
             const QString chKey = DocCache::chapterKey(ch.manuscriptId, ch.id);
@@ -1107,53 +1147,63 @@ void MainWindow::setupEditor()
 
             const QString chTitle = ch.title.isEmpty()
                 ? tr("Capítulo %1").arg(ch.order + 1) : ch.title;
+            const QString plain = stripHtml(html);
+            const int words = plain.split(wsRe, Qt::SkipEmptyParts).size();
+            const QString elemKey = ElementsStore::elementDocKeyForChapter(ch.manuscriptId, ch.id);
+            const QStringList markedList = elementsStore ? elementsStore->docElementIds(elemKey) : QStringList();
+            const QSet<QString> marked(markedList.cbegin(), markedList.cend());
+            QStringList scenePlain;
+            if (multiScene) for (const QString& sh : sceneHtmls) scenePlain.append(stripHtml(sh));
 
-            for (const QString& n : names) {
-                const QString nl = n.toLower();
-                const QStringList& toks = nameTokens.value(nl);
-                if (toks.isEmpty()) continue;
-
-                auto charPresent = [&](const QString& plainText) -> bool {
-                    int total = 0;
-                    for (const QString& tok : toks)
-                        total += countTokenInText(tok, plainText);
-                    return total >= kMinMentions;
-                };
+            for (const Probe& pr : probes) {
+                bool present = false;
+                if (!pr.id.isEmpty() && marked.contains(pr.id)) {
+                    present = true;   // marcado (automático ou à mão): o cabeçalho mostra, a estatística conta
+                } else {
+                    const bool blocked = !pr.id.isEmpty()
+                        && (detectionNeverIds.contains(pr.id)
+                            || detectionRejectedKeys.contains(elemKey + QLatin1Char(':') + pr.id));
+                    if (!blocked) {
+                        if (pr.narrator) present = words >= CharacterDetector::kNarratorMinWords;
+                        else present = named(pr, plain, CharacterDetector::kThreshold);
+                    }
+                }
+                if (!present) continue;
 
                 PresenceChapterEntry chEntry;
                 chEntry.id    = ch.id;
                 chEntry.title = chTitle;
-
+                CharPresenceResult& res = (*out)[pr.key];
                 if (!multiScene) {
-                    const QString plain = stripHtml(html);
-                    if (charPresent(plain)) {
-                        (*out)[nl].chapters.append(chEntry);
-                        (*out)[nl].chapterCount++;
-                        (*out)[nl].sceneCount++;
-                    }
+                    res.sceneCount++;
                 } else {
-                    bool anyInChapter = false;
-                    for (int si = 0; si < sceneHtmls.size(); ++si) {
-                        const QString plain = stripHtml(sceneHtmls[si]);
-                        if (!charPresent(plain)) continue;
-
+                    for (int si = 0; si < scenePlain.size(); ++si) {
+                        bool inScene = pr.narrator;   // o narrador conta em toda cena do capítulo dele
+                        if (!inScene && si < ch.scenes.size() && !pr.id.isEmpty()) {
+                            const QString sceneKey = ElementsStore::elementDocKeyForScene(
+                                ch.manuscriptId, ch.id, ch.scenes[si].id);
+                            if (elementsStore && elementsStore->docElementIds(sceneKey).contains(pr.id))
+                                inScene = true;
+                            else if (!detectionRejectedKeys.contains(sceneKey + QLatin1Char(':') + pr.id))
+                                inScene = named(pr, scenePlain[si], CharacterDetector::kSceneMinMentions);
+                        } else if (!inScene && pr.id.isEmpty()) {
+                            inScene = named(pr, scenePlain[si], CharacterDetector::kSceneMinMentions);
+                        }
+                        if (!inScene) continue;
                         PresenceSceneEntry scEntry;
                         scEntry.index = si;
-                        scEntry.title = (si < ch.scenes.size())
-                            ? ch.scenes[si].title : QString();
+                        scEntry.title = (si < ch.scenes.size()) ? ch.scenes[si].title : QString();
                         chEntry.scenes.append(scEntry);
-                        (*out)[nl].sceneCount++;
-                        anyInChapter = true;
-                    }
-                    if (anyInChapter) {
-                        (*out)[nl].chapters.append(chEntry);
-                        (*out)[nl].chapterCount++;
+                        res.sceneCount++;
                     }
                 }
+                res.chapters.append(chEntry);
+                res.chapterCount++;
             }
         }
     };
     manuscriptPanel = new ManuscriptPanel(projectModel, this);
+    connect(manuscriptPanel, &ManuscriptPanel::tipsRequested, this, [this]() { showPanelTips(QStringLiteral("manuscritos")); });
     editorHost = new EditorHost(editor, docCache, projectModel, this);
     editor->setEnabled(false);
 
@@ -1163,12 +1213,14 @@ void MainWindow::setupEditor()
     // Tema Animado que reage à troca de documento (Echelon: visão noturna por 2 s)
     connect(editorHost, &EditorHost::viewModeChanged, this, []() { AnimBg::sceneEvent(QStringLiteral("document")); });
     auto syncTimelineLocation = [this]() {
-        if (!timelinePanel) return;
+        if (!timelinePanel && !outlinePanel) return;
         const auto vm = editorHost->scopeViewMode();   // no livro inteiro: o capítulo do cursor
         const bool chapterish = vm.type == EditorHost::SceneDoc || vm.type == EditorHost::ChapterDoc;
-        timelinePanel->setEditorLocation(chapterish ? vm.manuscriptId : QString(),
-                                         chapterish ? vm.chapterId : QString(),
-                                         vm.type == EditorHost::SceneDoc ? vm.sceneIndex : -1);
+        const QString ms = chapterish ? vm.manuscriptId : QString();
+        const QString ch = chapterish ? vm.chapterId : QString();
+        const int sc = vm.type == EditorHost::SceneDoc ? vm.sceneIndex : -1;
+        if (timelinePanel) timelinePanel->setEditorLocation(ms, ch, sc);
+        if (outlinePanel) outlinePanel->setEditorLocation(ms, ch, sc);   // selo ✎ na régua
     };
     connect(editorHost, &EditorHost::viewModeChanged, this, syncTimelineLocation);
     connect(editorHost, &EditorHost::scopeChanged, this, syncTimelineLocation);
@@ -1222,6 +1274,10 @@ void MainWindow::setupEditor()
             [this](const QString& code, bool ok, const QString& error) {
         if (ok) {
             showEditorToast(tr("Dicionário pronto: %1").arg(SpellChecker::labelForLanguage(code)));
+            // O baixado sobe pra lista dos instalados (sai do "(baixar)").
+            if (settingsPanel)
+                settingsPanel->setAvailableSpellLanguages(SpellChecker::availableLanguages(),
+                                                          SpellChecker::downloadableLanguages());
         } else {
             CrashLogger::log(QStringLiteral("SpellChecker: download de %1 falhou: %2").arg(code, error));
             showEditorToast(tr("Não foi possível baixar o dicionário (%1)").arg(error), 4000);
@@ -1229,10 +1285,65 @@ void MainWindow::setupEditor()
     });
     editor->setSpellChecker(spellChecker);
     spellHighlighter = new SpellHighlighter(editor->document(), spellChecker, this);
+    spellHighlighter->setTypistAware(true);
     // Livro inteiro: o corretor marca só o capítulo do cursor (o resto do livro
     // fica limpo e leve); trocar de capítulo leva os sublinhados junto.
     spellHighlighter->setBlockGate([this](const QTextBlock& b) {
         return !editorHost || !editorHost->isBook() || editorHost->inScope(b);
+    });
+    // Letra capitular: o primeiro parágrafo com texto do capítulo (sozinho, na
+    // primeira cena, ou depois de cada abertura no livro inteiro). Gaveta,
+    // manuscrito solto e roteiro não têm.
+    spellHighlighter->setDropCapGate([this](const QTextBlock& b) {
+        if (!editorHost || !editor || editor->isScreenplayMode()) return false;
+        if (BookSeams::isSeam(b) || b.text().trimmed().isEmpty()) return false;
+        const EditorHost::ViewMode vm = editorHost->viewMode();
+        for (QTextBlock p = b.previous(); p.isValid(); p = p.previous()) {
+            if (BookSeams::isSeam(p)) return vm.type == EditorHost::BookDoc;
+            if (!p.text().trimmed().isEmpty()) return false;
+        }
+        return vm.type == EditorHost::ChapterDoc || (vm.type == EditorHost::SceneDoc && vm.sceneIndex == 0);
+    });
+    // Ligar, desligar, trocar o estilo ou o tema: refaz só os blocos que abrem capítulo.
+    auto refreshAllDropCaps = [this]() {
+        if (!spellHighlighter || !editor) return;
+        QTextBlock prev;
+        for (QTextBlock b = editor->document()->begin(); b.isValid(); b = b.next()) {
+            const bool opensText = !b.text().trimmed().isEmpty()
+                                   && (!prev.isValid() || prev.text().trimmed().isEmpty() || BookSeams::isSeam(prev));
+            if (opensText) spellHighlighter->rehighlightBlock(b);
+            prev = b;
+        }
+    };
+    connect(DropCap::notifier(), &DropCap::Notifier::changed, this, refreshAllDropCaps);
+    connect(Theme::Manager::instance(), &Theme::Manager::themeChanged, this, refreshAllDropCaps);
+    connect(editorHost, &EditorHost::contentLoaded, this, [this, refreshAllDropCaps]() {
+        QTimer::singleShot(0, this, refreshAllDropCaps);
+    });
+    // Escreveu perto do começo do capítulo (apagou o primeiro parágrafo, abriu um
+    // antes dele): o que abre o capítulo pode ter mudado. Fora do começo, nada.
+    // Formato mudando (o próprio realce repintando) chega com removido == adicionado:
+    // ignorar, senão a capitular se repinta sem parar.
+    connect(editor->document(), &QTextDocument::contentsChange, this, [this](int pos, int removed, int added) {
+        if (removed == added || !DropCap::enabled() || !spellHighlighter) return;
+        QTimer::singleShot(0, this, [this, pos]() {
+            if (!spellHighlighter || !editor) return;
+            QTextDocument* doc = editor->document();
+            QTextBlock b = doc->findBlock(qMin(pos, doc->characterCount() - 1));
+            int filled = 0;
+            QTextBlock top = b;
+            for (QTextBlock p = b; p.isValid(); p = p.previous()) {
+                if (BookSeams::isSeam(p)) break;
+                top = p;
+                if (!p.text().trimmed().isEmpty() && ++filled > 2) return;
+            }
+            int seen = 0;
+            for (QTextBlock n = top; n.isValid() && seen < 3; n = n.next()) {
+                if (n != top && BookSeams::isSeam(n)) break;
+                spellHighlighter->rehighlightBlock(n);
+                if (!n.text().trimmed().isEmpty()) ++seen;
+            }
+        });
     });
     connect(editorHost, &EditorHost::scopeChanged, this, [this](const QString& previousChapterId) {
         if (!spellHighlighter || !editorHost || !editor) return;
@@ -1275,28 +1386,28 @@ void MainWindow::setupEditor()
     // seleção — um fade de saída ia parecer lerdeza).
     PanelMotion::installPopover(selectionPopup, Qt::BottomEdge);
     selectionPopup->beginGroup(tr("Formato"));
-    selBoldBtn = selectionPopup->addAction(QStringLiteral("bold.svg"), tr("Negrito"),
+    selBoldBtn = selectionPopup->addAction(QStringLiteral("bold.svg"), tr("Negrito (Ctrl+B)"),
         [this]() {
             const bool now = editor && editor->currentCharFormat().fontWeight() > QFont::Normal;
             setBold(!now);
             syncInlineFormatButtons();
         });
     selBoldBtn->setCheckable(true);
-    selItalicBtn = selectionPopup->addAction(QStringLiteral("italic.svg"), tr("Itálico"),
+    selItalicBtn = selectionPopup->addAction(QStringLiteral("italic.svg"), tr("Itálico (Ctrl+I)"),
         [this]() {
             const bool now = editor && editor->currentCharFormat().fontItalic();
             setItalic(!now);
             syncInlineFormatButtons();
         });
     selItalicBtn->setCheckable(true);
-    selUnderlineBtn = selectionPopup->addAction(QStringLiteral("underline.svg"), tr("Sublinhado"),
+    selUnderlineBtn = selectionPopup->addAction(QStringLiteral("underline.svg"), tr("Sublinhado (Ctrl+U)"),
         [this]() {
             const bool now = editor && editor->currentCharFormat().fontUnderline();
             setUnderline(!now);
             syncInlineFormatButtons();
         });
     selUnderlineBtn->setCheckable(true);
-    selStrikeBtn = selectionPopup->addAction(QStringLiteral("strikethrough.svg"), tr("Tachado"),
+    selStrikeBtn = selectionPopup->addAction(QStringLiteral("strikethrough.svg"), tr("Tachado (Ctrl+Shift+S)"),
         [this]() {
             const bool now = editor && editor->currentCharFormat().fontStrikeOut();
             setStrikethrough(!now);
@@ -1305,10 +1416,14 @@ void MainWindow::setupEditor()
     selStrikeBtn->setCheckable(true);
 
     selectionPopup->beginGroup(tr("Anotar"));
-    selectionPopup->addAction(QStringLiteral("marker.svg"), tr("Marcador"),
+    selectionPopup->addAction(QStringLiteral("marker.svg"), tr("Marcador (Ctrl+M)"),
         [this]() { openMarkerPickerForSelection(/*withComment=*/false); });
-    selectionPopup->addAction(QStringLiteral("marker-comment.svg"), tr("Marcador com comentário"),
+    selectionPopup->addAction(QStringLiteral("marker-comment.svg"), tr("Marcador com comentário (Ctrl+Shift+M)"),
         [this]() { openMarkerPickerForSelection(/*withComment=*/true); });
+    selectionPopup->addAction(QStringLiteral("gancho.svg"), tr("Marcar como gancho (Ctrl+G)"),
+        [this]() { markSelectionAsGancho(); });
+    selectionPopup->addAction(QStringLiteral("gancho-cumprir.svg"), tr("Cumprimento de gancho (Ctrl+Shift+G)"),
+        [this]() { fulfillGanchoFromSelection(); });
     selectionPopup->addAction(QStringLiteral("glossary.svg"), tr("Adicionar ao Glossário"),
         [this]() {
             if (!editor || !glossaryAddPopup) return;
@@ -1329,19 +1444,29 @@ void MainWindow::setupEditor()
         [this]() { createDocFromSelection(); });
     selectionPopup->addAction(QStringLiteral("leftbar/timeline.svg"), tr("Criar evento da linha do tempo..."),
         [this]() { createTimelineEventFromSelection(); });
-    selectionPopup->addAction(QStringLiteral("elements/heart.svg"), tr("Adicionar à memória..."),
+    selectionPopup->addAction(QStringLiteral("elements/heart.svg"), tr("Adicionar à memória (Ctrl+Shift+L)"),
         [this]() { addSelectionToMemory(); });
     selectionPopup->addAction(QStringLiteral("construtor.svg"), tr("Salvar como menção ao sistema..."),
         [this]() { addSelectionToConstrutorMention(); });
     selectionPopup->addAction(QStringLiteral("elements/map.svg"), tr("Salvar como menção ao Território..."),
         [this]() { addSelectionToTerritorioMention(); });
-    selectionPopup->addAction(QStringLiteral("add-image.svg"), tr("Gerar imagem disso..."),
+    QToolButton* selGenImageBtn = selectionPopup->addAction(QStringLiteral("add-image.svg"), tr("Gerar imagem disso..."),
         [this]() { generateImageFromSelection(); });
     selectionPopup->beginGroup(tr("Ouvir e revisar"));
     selectionPopup->addAction(QStringLiteral("read-aloud.svg"), tr("Ler em voz alta"),
         [this]() { readAloudSelectionOrFromCursor(); });
-    selectionPopup->addAction(QStringLiteral("elements/star.svg"), tr("Revisar com a %1").arg(miraAssistantName()),
+    QToolButton* selReviewAiBtn = selectionPopup->addAction(QStringLiteral("elements/star.svg"), tr("Revisar com a %1").arg(miraAssistantName()),
         [this]() { openAISelectionChat(); });
+    // Os dois da IA só aparecem com chave de API (ver AiGate.h).
+    {
+        const QPointer<QToolButton> genImg(selGenImageBtn), review(selReviewAiBtn);
+        auto applyAi = [genImg, review](bool on) {
+            if (genImg) genImg->setVisible(on);
+            if (review) review->setVisible(on);
+        };
+        applyAi(AiGate::enabled());
+        connect(AiGate::instance(), &AiGate::enabledChanged, selectionPopup, applyAi);
+    }
 
     selectionPopup->beginGroup(tr("Alinhar"));
     selectionPopup->addAction(QStringLiteral("align-left.svg"), tr("Alinhar à esquerda"),
@@ -1627,11 +1752,11 @@ void MainWindow::setupEditor()
     // hrInserted: atalho ---- disparado — sincroniza cenas imediatamente (sem o delay
     // de 1,5s do sceneDetectTimer) e exibe toast visual para que o usuário saiba que
     // a nova cena foi criada.
-    connect(editorHost, &EditorHost::hrInserted, this, [this](const QString& chId) {
+    connect(editorHost, &EditorHost::hrInserted, this, [this](const QString& chId, int newSceneIndex) {
         sceneDetectTimer->stop();
         const Chapter* chBefore = projectModel->findChapter(chId);
         const int sizeBefore = chBefore ? chBefore->scenes.size() : 0;
-        detectScenesForPending();
+        detectScenesForPendingAt(newSceneIndex);
 
         // Toast "Nova cena" flutuante sobre o editor
         if (editorContainer) {
@@ -1667,7 +1792,8 @@ void MainWindow::setupEditor()
             const Chapter* chAfter = projectModel->findChapter(chId);
             const int sizeAfter = chAfter ? chAfter->scenes.size() : 0;
             if (chAfter && sizeAfter > sizeBefore && sizeAfter > 0) {
-                const int newIndex = sizeAfter - 1;
+                // a cena que começa na quebra nova (no meio do capítulo não é a última)
+                const int newIndex = (newSceneIndex > 0 && newSceneIndex < sizeAfter) ? newSceneIndex : sizeAfter - 1;
                 QString title = tr("Cena %1").arg(newIndex + 1);
                 QString marker, summary;
                 bool optOut = false;
@@ -2323,9 +2449,26 @@ void MainWindow::setupEditor()
     // Painel de Ajuda: janela própria (não modal, sem auto-fechar) — fica
     // aberta lado a lado com o app. Clicar em "?" de novo só traz pra frente.
     helpPanel = new HelpPanel(this);
+    // O lembrete "Caso ainda tenha dúvidas..." no fim de cada passo a passo abre a Ajuda aqui.
+    OnboardingTour::setHelpOpener([this](const QString& id) { if (helpPanel) helpPanel->openTopic(id); });
     connect(toolbar, &TopToolbar::helpRequested, this, [this]() {
         if (!helpPanel || !toolbar) return;
         helpPanel->openNear(toolbar->helpButtonGlobalRect(), toolbar->barSide());
+    });
+    // F1 abre a Ajuda (pedido do Pe, 09/12/2026), o mesmo que o "?" da barra.
+    auto* helpShortcut = new QShortcut(QKeySequence(Qt::Key_F1), this);
+    connect(helpShortcut, &QShortcut::activated, toolbar, &TopToolbar::helpRequested);
+    // "Fazer o passeio guiado" no Comece aqui: a Ajuda sai da frente e o passeio começa.
+    connect(helpPanel, &HelpPanel::tourRequested, this, [this]() {
+        if (helpPanel) helpPanel->hide();
+        raise();
+        activateWindow();
+        startTour(false);
+    });
+    // "Rever as dicas da Lousa" no Comece aqui.
+    connect(helpPanel, &HelpPanel::toolTipsRequested, this, [this]() {
+        if (helpPanel) helpPanel->hide();
+        replayToolTips();
     });
     // Autocomplete de menções (@) no editor principal.
     mentionPopup = new MentionPopup(projectModel, this, this);
@@ -2377,11 +2520,7 @@ void MainWindow::setupEditor()
             if (sep < 0) return;
             const QString systemId = itemId.left(sep);
             const QString nodeId   = itemId.mid(sep + 1);
-            TerritorioWindow* w = ensureTerritorioWindow();
-            w->show();
-            w->raise();
-            w->activateWindow();
-            w->openConstrutorNode(systemId, nodeId);
+            openCriadorSystem(systemId, nodeId);
             return;
         }
         if (drawerKey == QStringLiteral("__lugar_node__")) {
@@ -2391,11 +2530,7 @@ void MainWindow::setupEditor()
             if (sep < 0) return;
             const QString territorioId = itemId.left(sep);
             const QString nodeId       = itemId.mid(sep + 1);
-            TerritorioWindow* w = ensureTerritorioWindow();
-            w->show();
-            w->raise();
-            w->activateWindow();
-            w->openNode(territorioId, nodeId);
+            openCriadorPlace(territorioId, nodeId);   // Criador de Mundos 3.0
             return;
         }
         if (refMenuPanel)
@@ -2481,6 +2616,9 @@ void MainWindow::setupEditor()
     // territorios.json). Fase 1 — só o dado, a janela chega no próximo
     // milestone.
     territorioStore = new TerritorioStore(this);
+    // Criador de Mundos 3.0: o que ainda não tinha casa (world.json). Grava com
+    // espera de 600 ms; troca de projeto e fechamento gravam o pendente.
+    worldStore = new WorldStore(this);
     if (mentionPopup) mentionPopup->setTerritorioStore(territorioStore);
 
     // Menções ao Território: popup de "Salvar como menção ao Território..."
@@ -2552,6 +2690,32 @@ void MainWindow::setupEditor()
             if (rightBar) rightBar->pulsePensarioBadge();
         }
     });
+
+    // Ganchos: o store grava sozinho a cada mudança (ganchos.json).
+    ganchoStore = new GanchoStore(this);
+    ganchoPopup = new GanchoPopup(this);
+    connect(ganchoPopup, &GanchoPopup::createConfirmed, this, [this](const QString& name, int dueIn) {
+        if (!ganchoStore || !m_pendingGancho.has_value()) return;
+        const QString id = ganchoStore->add(name, *m_pendingGancho, dueIn);
+        m_pendingGancho.reset();
+        if (id.isEmpty()) return;
+        showReminderToast(tr("Gancho marcado"), tr("“%1” está nos Ganchos.").arg(name));
+        ganchoNoticeAfterChange(id);
+    });
+    connect(ganchoPopup, &GanchoPopup::fulfillChosen, this, [this](const QString& id, bool echo) {
+        if (!ganchoStore || !m_pendingGancho.has_value()) return;
+        const GanchoStore::Passage passage = *m_pendingGancho;
+        m_pendingGancho.reset();
+        const GanchoStore::Gancho* g = ganchoStore->find(id);
+        if (!g) return;
+        const QString name = g->name;
+        const bool ok = echo ? ganchoStore->addEcho(id, passage) : ganchoStore->fulfill(id, passage);
+        if (!ok) return;
+        if (echo) showReminderToast(tr("Eco marcado"), tr("O trecho volta a “%1”.").arg(name));
+        else showReminderToast(tr("Gancho cumprido"), tr("“%1” foi encerrado.").arg(name));
+        ganchoNoticeAfterChange(id);
+    });
+    connect(ganchoPopup, &GanchoPopup::cancelled, this, [this]() { m_pendingGancho.reset(); });
 
     // Modelos de ficha: store (sidecar JSON), salvos a partir de uma ficha
     // existente e reaproveitados ao criar novos personagens.
@@ -2735,6 +2899,9 @@ void MainWindow::setupEditor()
             QString loadErr;
             if (!loadProjectFrom(autoPath, &loadErr)) {
                 qWarning("Falha no autoload: %s", qUtf8Printable(loadErr));
+                // Antes só ia pro log: a pessoa precisa saber que o projeto não abriu.
+                QMessageBox::warning(this, tr("Erro ao abrir"),
+                    tr("Não foi possível abrir o projeto:\n%1").arg(loadErr));
             }
         }
         // Sem projeto carregado? Abre o Main Menu — espera a window
@@ -2811,7 +2978,12 @@ void MainWindow::setupEditor()
     connect(newChapterShortcut, &QShortcut::activated, this, [this]() {
         if (!projectModel) return;
         QString msId = projectModel->activeManuscriptId();
-        if (msId.isEmpty()) {
+        if (msId.isEmpty() && projectModel->manuscripts().isEmpty()) {
+            // Projeto sem livro nenhum: o livro nasce sozinho, com o nome do projeto
+            // (dá pra renomear depois), e a pessoa vai direto pro capítulo.
+            msId = createDefaultManuscript();
+            if (msId.isEmpty()) return;
+        } else if (msId.isEmpty()) {
             QMessageBox::information(this, tr("Nenhum manuscrito"),
                 tr("Você precisa criar um manuscrito antes de adicionar capítulos. Vamos criar um agora."));
             msId = promptCreateManuscript(this, projectModel);
@@ -3256,6 +3428,20 @@ void MainWindow::setupEditor()
     editorScroll->setStyleSheet(QStringLiteral("QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget { background: transparent; }"));
     layout->addWidget(editorScroll, /*stretch=*/1);
 
+    // Penina Typist: a máquina mora por cima da viewport e acompanha a
+    // folha. Quando o carro anda, a folha anda junto: halo, vidro e barra de
+    // rolagem vão atrás.
+    m_typist = new TypistOverlay(editorScroll, editorColumnWidget, editor);
+    // O som da máquina fora do tema (ligado no Som Imersivo).
+    TypistSound::instance()->attachEditor(editor);
+    m_typist->setSheetMovedCallback([this]() {
+        positionPageGlow();
+        positionExternalScrollBar();
+    });
+    m_typist->setShadowBottomCallback([this](int y) {
+        if (backgroundWidget) backgroundWidget->setSheetShadowBottom(y);
+    });
+
     // Largura e margens internas — vêm do EditorLayout (global, QSettings).
     applyEditorLayout();
 
@@ -3292,6 +3478,7 @@ void MainWindow::setupEditor()
 
     // Painel flutuante de word count — bottom-left, ao lado da LeftBar.
     wordCountPanel = new WordCountPanel(wordCounter, editorHost, projectModel, container);
+    connect(wordCountPanel, &WordCountPanel::tipsRequested, this, [this]() { showPanelTips(QStringLiteral("contador")); });
     wordCountPanel->raise();
     connect(wordCountPanel, &WordCountPanel::geometryChanged, this, &MainWindow::positionWordCountPanel);
 
@@ -3338,6 +3525,7 @@ void MainWindow::setupEditor()
 
     // Painel flutuante de Referência — drag/resize livres, geometria persistida em QSettings.
     refMenuPanel = new RefMenuPanel(projectModel, editorHost, docCache, elementsStore, container);
+    connect(refMenuPanel, &RefMenuPanel::tipsRequested, this, [this]() { showPanelTips(QStringLiteral("referencia")); });
     refMenuPanel->setConstrutorStore(construtorStore);
     refMenuPanel->setTerritorioStore(territorioStore);
     refMenuPanel->setProjectRoot(projectRoot);
@@ -3355,6 +3543,7 @@ void MainWindow::setupEditor()
 
     // Pensário — painel auxiliar criativo. Fatia 1: agregador de comentários.
     pensarioPanel = new PensarioPanel(markerStore, projectModel, notesStore, container);
+    connect(pensarioPanel, &PensarioPanel::tipsRequested, this, [this]() { showPanelTips(QStringLiteral("pensario")); });
     // Vidro: cada painel ganha a placa desfocada atrás da forma VISÍVEL dele —
     // na Referência e no contador a raiz é transparente (alças, aba), então a
     // placa vai na moldura/corpo, senão o vidro vazaria pelas margens.
@@ -3447,6 +3636,34 @@ void MainWindow::setupEditor()
         if (statsPanel) statsPanel->togglePanel();
     });
 
+    ganchosPanel = new GanchosPanel(projectModel, ganchoStore, container);
+    connect(ganchosPanel, &GanchosPanel::tipsRequested, this, [this]() { showPanelTips(QStringLiteral("ganchos")); });
+    ganchosPanel->setTopInset(chromeInset(Qt::TopEdge));
+    ganchosPanel->setRightInset(chromeInset(Qt::RightEdge));
+    ganchosPanel->raise();
+    PanelMotion::installFromEdge(ganchosPanel, []() { return Qt::RightEdge; },
+        [this]() { PanelMotion::autoCascade(ganchosPanel, Qt::RightEdge); });
+    connect(ganchosPanel, &GanchosPanel::openPassageRequested, this, &MainWindow::openGanchoPassage);
+    connect(toolbar, &TopToolbar::ganchosToggleRequested, this, [this]() {
+        updatePanelInsets();
+        if (ganchosPanel) ganchosPanel->togglePanel();
+    });
+    // Prazo dos ganchos: confere ao trocar de capítulo (inclusive andando pelo
+    // livro inteiro), ao criar ou reordenar capítulos e ao mudar um prazo.
+    {
+        auto* dueTimer = new QTimer(this);
+        dueTimer->setSingleShot(true);
+        dueTimer->setInterval(600);
+        connect(dueTimer, &QTimer::timeout, this, &MainWindow::checkGanchoDeadlines);
+        auto kick = [dueTimer]() { dueTimer->start(); };
+        if (editorHost) {
+            connect(editorHost, &EditorHost::viewModeChanged, this, kick);
+            connect(editorHost, &EditorHost::scopeChanged, this, kick);
+        }
+        if (projectModel) connect(projectModel, &ProjectModel::chaptersChanged, this, kick);
+        if (ganchoStore) connect(ganchoStore, &GanchoStore::changed, this, kick);
+    }
+
     aiChatPanel = new AIChatPanel(projectModel, elementsStore, docCache, container);
     PanelMotion::installFromEdge(aiChatPanel, []() { return Qt::RightEdge; },
         [this]() { PanelMotion::autoCascade(aiChatPanel, Qt::RightEdge); });
@@ -3482,13 +3699,22 @@ void MainWindow::setupEditor()
     });
     aiChatPanel->raise();
     connect(toolbar, &TopToolbar::miraToggleRequested, this, [this]() {
-        if (aiChatPanel) aiChatPanel->togglePanel();
+        if (aiChatPanel && AiGate::enabled()) aiChatPanel->togglePanel();
+    });
+    // Apagou a chave: a assistente some da interface, então o que estiver
+    // aberto dela fecha junto (o resto se esconde sozinho, ver AiGate.h).
+    connect(AiGate::instance(), &AiGate::enabledChanged, this, [this](bool on) {
+        if (on) return;
+        if (aiChatPanel && aiChatPanel->isPanelOpen()) aiChatPanel->closePanel();
+        closeAISelectionChat();
     });
 
     // O botão Construtor da TopToolbar abre o Criador de Mundos (a
     // Enciclopédia), no modo em que foi usado por último: Lugares ou Sistemas.
     connect(toolbar, &TopToolbar::construtorToggleRequested, this, [this]() {
-        TerritorioWindow* w = ensureTerritorioWindow();
+        // Criador de Mundos 3.0: o botão abre a janela nova. A antiga continua
+        // abrindo pelos atalhos de dentro (mapa, menções) até os artigos virem.
+        CriadorWindow* w = ensureCriadorWindow();
         if (rightBar) rightBar->watchPanel(RightBar::Construtor, w);
         w->show();
         w->raise();
@@ -3507,6 +3733,7 @@ void MainWindow::setupEditor()
             case RightBar::Reminders:  emit toolbar->reminderRequested(); break;
             case RightBar::Statistics: emit toolbar->statisticsRequested(); break;
             case RightBar::Assistant:  emit toolbar->miraToggleRequested(); break;
+            case RightBar::Ganchos:    emit toolbar->ganchosToggleRequested(); break;
             }
         });
         rightBar->isToolOpen = [this](RightBar::Tool t) -> bool {
@@ -3517,6 +3744,7 @@ void MainWindow::setupEditor()
             case RightBar::Reminders:  return remindersPanel && remindersPanel->isVisible();
             case RightBar::Statistics: return statsPanel && statsPanel->isPanelOpen();
             case RightBar::Assistant:  return aiChatPanel && aiChatPanel->isPanelOpen();
+            case RightBar::Ganchos:    return ganchosPanel && ganchosPanel->isPanelOpen();
             }
             return false;
         };
@@ -3525,6 +3753,7 @@ void MainWindow::setupEditor()
         rightBar->watchPanel(RightBar::Reminders, remindersPanel);
         rightBar->watchPanel(RightBar::Statistics, statsPanel);
         rightBar->watchPanel(RightBar::Assistant, aiChatPanel);
+        rightBar->watchPanel(RightBar::Ganchos, ganchosPanel);
         if (remindersStore) rightBar->setReminderBadge(remindersStore->hasActive());
     }
     if (markerStore) {
@@ -3569,16 +3798,8 @@ void MainWindow::setupEditor()
                     } });
                 }
         const QString criador = tr("Criador de Mundos");
-        auto openPlace = [this](const QString& placeId, const QString& nodeId) {
-            TerritorioWindow* w = ensureTerritorioWindow();
-            w->openNode(placeId, nodeId);
-            w->show(); w->raise(); w->activateWindow();
-        };
-        auto openSystem = [this](const QString& systemId, const QString& nodeId) {
-            TerritorioWindow* w = ensureTerritorioWindow();
-            w->openConstrutorNode(systemId, nodeId);
-            w->show(); w->raise(); w->activateWindow();
-        };
+        auto openPlace = [this](const QString& placeId, const QString& nodeId) { openCriadorPlace(placeId, nodeId); };
+        auto openSystem = [this](const QString& systemId, const QString& nodeId) { openCriadorSystem(systemId, nodeId); };
         if (territorioStore)
             for (const auto& tr0 : territorioStore->territorios()) {
                 const QString pid = tr0.id;
@@ -3772,7 +3993,7 @@ void MainWindow::setupEditor()
     });
     auto* miraShortcut = new QShortcut(QKeySequence(Qt::Key_F9), this);
     connect(miraShortcut, &QShortcut::activated, this, [this]() {
-        if (aiChatPanel) aiChatPanel->togglePanel();
+        if (aiChatPanel && AiGate::enabled()) aiChatPanel->togglePanel();
     });
     auto* readerPreviewShortcut = new QShortcut(QKeySequence(Qt::Key_F8), this);
     connect(readerPreviewShortcut, &QShortcut::activated, this, [this]() { openReaderPreview(QString()); });
@@ -3848,6 +4069,7 @@ void MainWindow::setupEditor()
         } else if (action == LeftBar::Whiteboard) {
             if (!lousaPanel) {
                 lousaPanel = new LousaPanel(this);
+                connect(lousaPanel, &LousaPanel::tipsRequested, this, [this]() { showPanelTips(QStringLiteral("lousa")); });
                 connect(lousaPanel, &LousaPanel::closeRequested, this, [this]() {
                     leftBar->clearSelection();
                 });
@@ -3881,6 +4103,10 @@ void MainWindow::setupEditor()
                 });
                 lousaPanel->setProjectModel(projectModel);
                 lousaPanel->setElementsStore(elementsStore);
+                // Dicas da Lousa: viu até o fim ou pulou, não voltam (a Ajuda religa).
+                connect(lousaPanel, &LousaPanel::tipsFinished, this, [this](bool) {
+                    markToolTipsSeen(QStringLiteral("lousa"));
+                });
                 if (!projectRoot.isEmpty())
                     lousaPanel->setProjectRoot(projectRoot);
             }
@@ -3893,6 +4119,12 @@ void MainWindow::setupEditor()
                     lousaPanel->raise();
                     lousaPanel->activateWindow();
                     leftBar->setActiveFixedAction(LeftBar::Whiteboard);
+                    // Primeira vez que a Lousa abre: as dicas dela, depois de ela assentar.
+                    if (toolTipsDue(QStringLiteral("lousa")))
+                        QTimer::singleShot(450, lousaPanel, [this]() {
+                            if (lousaPanel && lousaPanel->isVisible() && toolTipsDue(QStringLiteral("lousa")))
+                                lousaPanel->startTips();
+                        });
                 };
                 const QVector<LousaBoardMeta> boards = lousaPanel->boardList();
                 if (boards.size() > 1) {
@@ -4073,9 +4305,29 @@ void MainWindow::setupEditor()
         for (auto it = map.cbegin(); it != map.cend(); ++it) h.insert(it.key(), it.value().toDouble());
         manuscriptPanel->setVisitedProgress(h);
     });
+    // Visão de cores trocada: os grifos do texto aberto vão pra cor da tela nova
+    // (o arquivo guarda sempre a cor original — ver ColorVision).
+    connect(ColorVision::notifier(), &ColorVision::Notifier::changed, this, [this]() {
+        if (editor) ColorVision::recolorMarkers(editor->document());
+    });
+    // "Nova cena" da gaveta: o mesmo "----", no ponto do cursor do editor.
+    connect(manuscriptPanel, &ManuscriptPanel::newSceneRequested, this, [this]() {
+        if (!editorHost || !editor || projectModel->isScreenplay()) return;
+        if (!editorHost->insertSceneBreakAtCursor()) {
+            showEditorToast(tr("Abra um capítulo e ponha o cursor onde a cena nova começa."), 2600);
+            return;
+        }
+        editor->setFocus();
+        editor->ensureCursorVisible();
+    });
     connect(manuscriptPanel, &ManuscriptPanel::newChapterRequested, this, [this](const QString& manuscriptId) {
         QString msId = manuscriptId;
-        if (msId.isEmpty()) {
+        if (msId.isEmpty() && projectModel->manuscripts().isEmpty()) {
+            // Projeto sem livro nenhum: o livro nasce sozinho, com o nome do projeto
+            // (dá pra renomear depois), e a pessoa vai direto pro capítulo.
+            msId = createDefaultManuscript();
+            if (msId.isEmpty()) return;
+        } else if (msId.isEmpty()) {
             QMessageBox::information(this, tr("Nenhum manuscrito"),
                 tr("Você precisa criar um manuscrito antes de adicionar capítulos. Vamos criar um agora."));
             msId = promptCreateManuscript(this, projectModel);
@@ -4358,8 +4610,9 @@ void MainWindow::setupEditor()
             if (!projectModel->findDrawer(drawerKey)) return;   // a gaveta sumiu enquanto a folha estava aberta
             if (dlg->title().isEmpty()) return;
             if (!confirmNoDuplicateElementName(this, elementsStore, elemType, dlg->title())) return;
-            // A escolha Ficha vs Documento livre vem do próprio diálogo (só personagem).
-            const bool asSheet = (elemType == QStringLiteral("character")) && dlg->createAsSheet();
+            // A escolha Ficha vs Documento livre vem do diálogo de cada tipo.
+            const bool asSheet = dlg->createAsSheet();
+            if (elemType != QStringLiteral("character")) ElementCreateDialog::setNewElementAsSheet(elemType, asSheet);
             const QString templateId = dlg->selectedTemplateId();
             // Cria registro em ElementsStore primeiro
             Element elem;
@@ -4389,11 +4642,12 @@ void MainWindow::setupEditor()
                 it.isSheet = true;
                 const SheetTemplate* tmpl = (!templateId.isEmpty() && sheetTemplatesStore)
                     ? sheetTemplatesStore->findById(templateId) : nullptr;
-                if (tmpl) {
+                if (tmpl && tmpl->elementType == elemType) {
                     it.sheet = tmpl->sheet;
                     for (auto& f : it.sheet.fields) f.id = ProjectModel::uid();
                 } else {
-                    it.sheet = ProjectModel::defaultCharacterSheet();
+                    it.sheet = ProjectModel::defaultElementSheet(elemType);
+                    it.sheet.layout = CharacterSheetPanel::defaultLayout(elemType);
                 }
             } else {
                 it.hasInlineHtml = true;
@@ -4576,6 +4830,7 @@ void MainWindow::setupEditor()
 
     connect(drawerListPanel, &DrawerListPanel::generateCharacterImageRequested, this,
             [this](const QString& /*drawerKey*/, const QString& itemId) {
+        if (!AiGate::enabled()) return;
         const DrawerItem* item = projectModel->findDrawerItem(itemId);
         if (!item || item->elementId.isEmpty() || !elementsStore) return;
         const Element* e = elementsStore->findElement(item->elementId);
@@ -4818,6 +5073,24 @@ void MainWindow::setupToolbar()
     toolbar->setParagraphSpacingAfter(paragraphSpacingAfter);
 
     connect(toolbar, &TopToolbar::fontFamilyChanged, this, &MainWindow::setFontFamily);
+    connect(toolbar, &TopToolbar::trechoFontChanged, this, &MainWindow::setTrechoFont);
+    // O seletor pergunta, ao abrir, se dá pra ter fonte de trecho aqui (texto
+    // aberto, fora do roteiro) e se tem seleção, pra já vir na opção certa.
+    toolbar->setFontScopeProbe([this]() {
+        TopToolbar::FontScope s;
+        if (!editor || !editorHost || editorHost->viewMode().type == EditorHost::Disabled) return s;
+        const auto t = editorHost->viewMode().type;
+        const bool ms = t == EditorHost::ChapterDoc || t == EditorHost::SceneDoc || t == EditorHost::BookDoc;
+        if (ms && projectModel && projectModel->isScreenplay()) return s;
+        if (editorHost->viewMode().type == EditorHost::DrawerDoc && projectModel) {
+            const DrawerItem* it = projectModel->findDrawerItem(editorHost->viewMode().itemId);
+            if (it && it->isSheet) return s;   // ficha de personagem: painel próprio
+        }
+        s.available = true;
+        s.hasSelection = editor->textCursor().hasSelection();
+        s.trechoFamily = TrechoFont::familyOf(editor->currentCharFormat());
+        return s;
+    });
     connect(toolbar, &TopToolbar::fontSizeChanged, this, &MainWindow::setFontSize);
     connect(toolbar, &TopToolbar::lineHeightChanged, this, &MainWindow::setLineHeight);
     connect(toolbar, &TopToolbar::alignmentRequested, this,
@@ -4876,6 +5149,28 @@ void MainWindow::setupToolbar()
         setStrikethrough(editor && !editor->currentCharFormat().fontStrikeOut());
         syncInlineFormatButtons();
     });
+    // Marcador pelo teclado (ideia do Pe, 09/12/2026): seleciona, Ctrl+M, e a janela do
+    // marcador abre em cima do trecho, a mesma da barrinha da seleção. Só com o foco no texto,
+    // pra não marcar o editor enquanto a pessoa digita em outro painel.
+    // Gancho e memória pelo mesmo caminho (também pedido do Pe): Ctrl+G, Ctrl+Shift+G, Ctrl+Shift+L.
+    auto selectionKey = [this](const QString& keys, std::function<void()> action) {
+        auto* sc = new QShortcut(QKeySequence(keys), this);
+        connect(sc, &QShortcut::activated, this, [this, action]() {
+            if (!editor || QApplication::focusWidget() != editor) return;
+            if (!editor->textCursor().hasSelection()) {
+                showEditorToast(tr("Selecione um trecho do texto primeiro."), 2200);
+                return;
+            }
+            if (selectionPopup) selectionPopup->hide();
+            action();
+        });
+    };
+    selectionKey(QStringLiteral("Ctrl+M"),       [this]() { openMarkerPickerForSelection(false); });
+    selectionKey(QStringLiteral("Ctrl+Shift+M"), [this]() { openMarkerPickerForSelection(true); });
+    selectionKey(QStringLiteral("Ctrl+G"),       [this]() { markSelectionAsGancho(); });
+    selectionKey(QStringLiteral("Ctrl+Shift+G"), [this]() { fulfillGanchoFromSelection(); });
+    selectionKey(QStringLiteral("Ctrl+Shift+L"), [this]() { addSelectionToMemory(); });
+
     auto* emDashShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+-")), this);
     connect(emDashShortcut, &QShortcut::activated, this, [this]() {
         if (editor) editor->textCursor().insertText(QStringLiteral("—"));
@@ -5067,6 +5362,31 @@ void MainWindow::formatPastedRange(int from, int to)
     c.setPosition(to, QTextCursor::KeepAnchor);
     c.joinPreviousEditBlock();
     c.mergeBlockFormat(bf);
+    // Fonte: o colado de fora (Word, site) entra na fonte do projeto na hora,
+    // em vez de só na próxima vez que o capítulo abrir. O que veio de um
+    // trecho com fonte própria do Qenna (copiado de outro capítulo) fica.
+    {
+        QTextCharFormat projFont;
+        projFont.setFontFamilies({ currentFontFamily });
+        QVector<QPair<int, int>> runs;
+        for (QTextBlock b = editor->document()->findBlock(from); b.isValid() && b.position() < to; b = b.next()) {
+            for (auto it = b.begin(); !it.atEnd(); ++it) {
+                const QTextFragment f = it.fragment();
+                if (!f.isValid()) continue;
+                const int a = qMax(from, f.position()), z = qMin(to, f.position() + f.length());
+                if (z <= a || TrechoFont::isTrecho(f.charFormat())) continue;
+                if (!f.charFormat().hasProperty(QTextFormat::FontFamilies)
+                    || f.charFormat().fontFamilies().toStringList() == QStringList{ currentFontFamily }) continue;
+                runs.append({ a, z });
+            }
+        }
+        for (const auto& r : std::as_const(runs)) {
+            QTextCursor rc(editor->document());
+            rc.setPosition(r.first);
+            rc.setPosition(r.second, QTextCursor::KeepAnchor);
+            rc.mergeCharFormat(projFont);
+        }
+    }
     c.endEditBlock();
     // a quebra de cena perde o recuo e ganha o espaço dela (como no applyEditorStyle)
     SceneBreaks::applySpacing(editor->document(), false);
@@ -5236,6 +5556,7 @@ void MainWindow::applyTextColor()
     QPalette p = editor->palette();
     p.setColor(QPalette::Text, textColor);
     editor->setPalette(p);
+    if (spellHighlighter) spellHighlighter->setTypistInk(textColor);
 
     const bool wasModified = editor->document()->isModified();
     QTextDocument* doc = editor->document();
@@ -5310,7 +5631,11 @@ int MainWindow::sheetsLikeEditor(const QString& html, bool manuscript) const
     QTextCharFormat cf;
     cf.setFontFamilies({currentFontFamily});
     cf.setFontPointSize(currentFontSize);
-    c.mergeCharFormat(cf);
+    QTextCharFormat sizeOnly;
+    sizeOnly.setFontPointSize(currentFontSize);
+    mergeCharFormatsWhereNeeded(&d, [&cf, &sizeOnly](const QTextCharFormat& have) {
+        return TrechoFont::isTrecho(have) ? sizeOnly : cf;
+    });
     return SpellEditor::sheetsIn(&d, editor->pagePitch());
 }
 
@@ -5327,7 +5652,13 @@ void MainWindow::applyEditorFont()
     const bool scrpl = isMs && projectModel && projectModel->isScreenplay();
     fmt.setFontFamilies({scrpl ? QStringLiteral("Courier New") : currentFontFamily});
     fmt.setFontPointSize(scrpl ? 12.0 : currentFontSize);
-    mergeCharFormatsWhereNeeded(doc, [&fmt](const QTextCharFormat&) { return fmt; });
+    // Trecho com fonte própria (a carta, a mensagem) fica com a dele: só o
+    // tamanho acompanha o projeto.
+    QTextCharFormat sizeOnly;
+    sizeOnly.setFontPointSize(fmt.fontPointSize());
+    mergeCharFormatsWhereNeeded(doc, [&fmt, &sizeOnly](const QTextCharFormat& have) {
+        return TrechoFont::isTrecho(have) ? sizeOnly : fmt;
+    });
     doc->setModified(wasModified);
 }
 
@@ -5522,6 +5853,53 @@ void MainWindow::setFontFamily(const QString &family)
     if (refMenuPanel) refMenuPanel->setEditorFontFamily(currentFontFamily);
 }
 
+void MainWindow::setTrechoFont(const QString &family)
+{
+    if (!editor) return;
+    QTextCharFormat fmt;
+    const bool toProject = family.isEmpty() || family == currentFontFamily;
+    fmt.setFontFamilies(toProject
+        ? QStringList{ currentFontFamily }          // escolher a do projeto = voltar a ela
+        : TrechoFont::familiesFor(family));
+    // "Voltar à fonte do projeto" com o cursor dentro de uma carta, sem
+    // seleção: a carta inteira volta (o trecho contínuo com aquela fonte,
+    // mesmo atravessando parágrafos), não só o que for digitado depois.
+    const QString here = TrechoFont::familyOf(editor->currentCharFormat());
+    if (toProject && !editor->textCursor().hasSelection() && !here.isEmpty()) {
+        QTextDocument* doc = editor->document();
+        struct Frag { int from, to; bool match; };
+        QVector<Frag> frags;
+        for (QTextBlock b = doc->begin(); b.isValid(); b = b.next())
+            for (auto it = b.begin(); !it.atEnd(); ++it) {
+                const QTextFragment f = it.fragment();
+                if (f.isValid() && f.length() > 0)
+                    frags.append({ f.position(), f.position() + f.length(),
+                                   TrechoFont::familyOf(f.charFormat()) == here });
+            }
+        const int pos = editor->textCursor().position();
+        int at = -1;
+        for (int i = 0; i < frags.size(); ++i)
+            if (frags[i].match && frags[i].from < pos && pos <= frags[i].to) { at = i; break; }
+        if (at < 0)
+            for (int i = 0; i < frags.size(); ++i)
+                if (frags[i].match && frags[i].from <= pos && pos < frags[i].to) { at = i; break; }
+        if (at >= 0) {
+            int lo = at, hi = at;
+            // vizinho colado (ou separado só pela quebra de parágrafo)
+            while (lo > 0 && frags[lo - 1].match && frags[lo].from - frags[lo - 1].to <= 1) --lo;
+            while (hi + 1 < frags.size() && frags[hi + 1].match && frags[hi + 1].from - frags[hi].to <= 1) ++hi;
+            QTextCursor c(doc);
+            c.setPosition(frags[lo].from);
+            c.setPosition(frags[hi].to, QTextCursor::KeepAnchor);
+            c.mergeCharFormat(fmt);
+        }
+    }
+    // Com seleção: só ela. Sem seleção: o que for digitado daqui em diante.
+    editor->mergeCurrentCharFormat(fmt);
+    editor->setFocus();
+    syncInlineFormatButtons();
+}
+
 void MainWindow::setFontSize(qreal pt)
 {
     currentFontSize = pt;
@@ -5620,6 +5998,7 @@ void MainWindow::syncInlineFormatButtons()
         if (!curAlign) curAlign = editor->document()->defaultTextOption().alignment();
         if (!curAlign) curAlign = Qt::AlignLeft;
         toolbar->setCurrentAlignment(curAlign);
+        toolbar->setTrechoFontFamily(TrechoFont::familyOf(fmt));
     }
     if (selBoldBtn)      selBoldBtn->setChecked(b);
     if (selItalicBtn)    selItalicBtn->setChecked(i);
@@ -6174,6 +6553,8 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
     // O editor do mapa grava com calma: antes de decidir se há o que salvar, o que está na espera entra.
     if (cartoPanel) cartoPanel->flushPending();
+    if (criadorWindow) criadorWindow->flushGalaxy();
+    if (worldStore) worldStore->flush();
     if (!projectSaver) {
         QMainWindow::closeEvent(event);
         return;
@@ -6238,7 +6619,7 @@ bool MainWindow::chromeBusy() const
 
     const QList<const QWidget*> panels = {
         drawerListPanel, manuscriptPanel, projectDrawerPanel, refMenuPanel, pensarioPanel, statsPanel,
-        aiChatPanel, ambiencePanel, helpPanel, remindersPanel, settingsPanel,
+        ganchosPanel, aiChatPanel, ambiencePanel, helpPanel, remindersPanel, settingsPanel,
         themesPanel, projectInfoPanel, characterSheetPanel, globalSearchPanel,
         timelinePanel, lousaPanel, groupsPanel, bondViewPanel,
         // Abertos pela LeftBar, mas filhos da janela (não são popup): sem eles
@@ -6490,6 +6871,11 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 
 void MainWindow::detectScenesForPending()
 {
+    detectScenesForPendingAt(-1);
+}
+
+void MainWindow::detectScenesForPendingAt(int insertedAt)
+{
     if (sceneDetectKey.isEmpty()) return;
     const QStringList parts = sceneDetectKey.split(QLatin1Char(':'));
     if (parts.size() < 3) return;
@@ -6497,7 +6883,40 @@ void MainWindow::detectScenesForPending()
     const Chapter* ch = projectModel->findChapter(chId);
     if (!ch) return;
     const QString html = docCache->get(sceneDetectKey);
-    QList<Scene> scenes = ProjectModel::buildScenesFromHtml(html, ch->scenes);
+    QList<Scene> scenes;
+    const int segments = SceneUtils::countSceneDelimiters(html) + 1;
+    if (insertedAt > 0 && ch->scenes.size() >= 2 && segments == ch->scenes.size() + 1
+        && insertedAt < segments) {
+        // A quebra nova entrou no meio: a cena nova nasce ali, as de baixo descem uma casa.
+        scenes = ch->scenes;
+        Scene fresh;
+        fresh.id = ProjectModel::uid();
+        scenes.insert(insertedAt, fresh);
+        for (int i = 0; i < scenes.size(); ++i) {
+            Scene& s = scenes[i];
+            // título automático ("Cena 3") acompanha a posição nova
+            const int before = (i < insertedAt) ? i : i - 1;
+            if (i == insertedAt || (i > insertedAt && s.title == tr("Cena %1").arg(before + 1)))
+                s.title = tr("Cena %1").arg(i + 1);
+            s.order = i;
+        }
+    } else if (insertedAt < 0 && ch->scenes.size() >= 3 && segments == ch->scenes.size() - 1) {
+        // Uma quebra sumiu (apagada ou Ctrl+Z): sai a cena de depois dela, não a última.
+        const int gone = editorHost ? editorHost->takeRemovedBreakScene(chId) : -1;
+        if (gone >= 1 && gone < ch->scenes.size()) {
+            scenes = ch->scenes;
+            scenes.removeAt(gone);
+            for (int i = 0; i < scenes.size(); ++i) {
+                Scene& s = scenes[i];
+                if (i >= gone && s.title == tr("Cena %1").arg(i + 2)) s.title = tr("Cena %1").arg(i + 1);
+                s.order = i;
+            }
+        } else {
+            scenes = ProjectModel::buildScenesFromHtml(html, ch->scenes);
+        }
+    } else {
+        scenes = ProjectModel::buildScenesFromHtml(html, ch->scenes);
+    }
     // Roteiro: o nome da cena é o cabeçalho dela ("INT. LANCHONETE - NOITE").
     if (projectModel->isScreenplay()) {
         const QStringList segs = SceneUtils::splitHtmlIntoScenes(html);
@@ -6676,7 +7095,10 @@ void MainWindow::syncScenePresenceForChapter(const QString& chapterId)
             bool found = false;
             for (const QString& tok : tokens) {
                 if (tok.size() < 3) continue;
-                if (CharacterDetector::countNamed(CharacterDetector::tokenRegex(tok), sceneLower[si], 1) > 0) { found = true; break; }
+                // Duas vezes na cena (09/12/2026, pedido do Pe): uma citação de passagem num
+                // diálogo ("a Klara me contou") não põe ninguém na cena.
+                if (CharacterDetector::countNamed(CharacterDetector::tokenRegex(tok), sceneLower[si],
+                                                  CharacterDetector::kSceneMinMentions) >= CharacterDetector::kSceneMinMentions) { found = true; break; }
             }
             if (found) {
                 const QString sceneKey = ElementsStore::elementDocKeyForScene(
@@ -7475,6 +7897,10 @@ void MainWindow::applyProjectRoot(const QString& root)
         if (pensarioPanel) pensarioPanel->setMemoriesStore(memoriesStore);
         memoriesStore->load();
     }
+    if (ganchoStore) {
+        ganchoStore->setProjectRoot(root);
+        ganchoStore->load();
+    }
     if (dialogueStore) {
         dialogueStore->setProjectRoot(root);
         if (pensarioPanel) {
@@ -7496,6 +7922,11 @@ void MainWindow::applyProjectRoot(const QString& root)
         territorioStore->load();
         if (territorioWindow) territorioWindow->setStore(territorioStore);
     }
+    if (worldStore) {
+        worldStore->setProjectRoot(root);   // grava o pendente do projeto anterior antes
+        worldStore->load();
+    }
+    if (criadorWindow) syncCriadorSources();
     if (lousaPanel) {
         lousaPanel->setProjectModel(projectModel);
         lousaPanel->setElementsStore(elementsStore);
@@ -7539,6 +7970,7 @@ void MainWindow::applyProjectRoot(const QString& root)
     const QString name = QDir(root).dirName();
     baseWindowTitle = name.isEmpty() ? tr("Qenna Writer") : tr("Qenna Writer — %1").arg(name);
     setWindowTitle(baseWindowTitle);
+    armToolTips();   // dicas das ferramentas ainda devendo (Tutorial Lab 2)
 }
 
 bool MainWindow::confirmDiscardOrSave(bool* discarded)
@@ -7598,6 +8030,63 @@ bool MainWindow::loadProjectFrom(const QString& root, QString* errorOut)
         return false;
     }
 
+    // Lê o índice ANTES de esvaziar a memória e apontar tudo pro projeto: se
+    // a leitura falhar, nada muda e nada é gravado. (06/12/2026: a luz caiu,
+    // o índice do A Motorista não abriu, o projeto ficou aberto vazio e o
+    // salvamento automático gravou o vazio por cima.)
+    const QString indexPath = ProjectStorage::indexPath(root);
+    bool hasIndex = QFile::exists(indexPath);
+    QJsonObject indexObj;
+    QString recoveredNote;
+    // Sem índice mas com a cópia anterior ao lado: o índice sumiu (não é
+    // projeto novo). Cai no mesmo resgate de quando ele está ilegível.
+    const bool indexMissing = !hasIndex && QFile::exists(ProjectStorage::previousIndexPath(root));
+    if (hasIndex || indexMissing) {
+        bool ok = false;
+        QString readErr = tr("O arquivo project.mira.json sumiu da pasta do projeto.");
+        if (hasIndex) indexObj = ProjectStorage::readIndex(root, &ok, &readErr);
+        if (!ok) {
+            // Índice ilegível: volta pra gravação anterior, guardada ao lado.
+            // O ilegível não é apagado: muda de nome e fica na pasta.
+            const QString prevPath = ProjectStorage::previousIndexPath(root);
+            bool prevOk = false;
+            QJsonObject prevObj;
+            if (QFile::exists(prevPath)) {
+                QFile pf(prevPath);
+                if (pf.open(QIODevice::ReadOnly)) {
+                    QJsonParseError pe;
+                    const QJsonDocument pd = QJsonDocument::fromJson(pf.readAll(), &pe);
+                    prevOk = pe.error == QJsonParseError::NoError && pd.isObject()
+                          && !ProjectStorage::indexLooksEmpty(pd.object());
+                    if (prevOk) prevObj = pd.object();
+                }
+            }
+            const QString when = QFileInfo(prevPath).lastModified().toString(QStringLiteral("dd/MM/yyyy HH:mm"));
+            const QString keptName = QStringLiteral("project.mira.json.ilegivel-%1")
+                .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd-HHmmss")));
+            if (!prevOk || (hasIndex && !QFile::rename(indexPath, ProjectStorage::joinPath(root, keptName)))) {
+                if (errorOut) {
+                    *errorOut = tr("O Qenna não conseguiu ler o índice deste projeto (project.mira.json) e não "
+                                   "mexeu em nada. Se o computador acabou de ligar, espere um pouco e tente de "
+                                   "novo. Se continuar, restaure o índice de um backup do projeto.\n\n%1").arg(readErr);
+                }
+                return false;
+            }
+            indexObj = prevObj;
+            const bool wasMissing = !hasIndex;
+            hasIndex = true;
+            if (wasMissing) {
+                recoveredNote = tr("O índice deste projeto (project.mira.json) tinha sumido da pasta. O Qenna abriu "
+                                   "a cópia da gravação anterior, de %1: o texto dos capítulos não é afetado, mas "
+                                   "uma mudança feita nos últimos instantes pode não estar aí.").arg(when);
+            } else recoveredNote = tr("O índice deste projeto estava ilegível (isso acontece quando a luz cai ou o "
+                               "computador desliga no meio de uma gravação). O Qenna abriu a cópia da gravação "
+                               "anterior, de %1: o texto dos capítulos não é afetado, mas uma mudança feita nos "
+                               "últimos instantes antes do problema pode não estar aí.\n\nO arquivo ilegível foi "
+                               "guardado na pasta do projeto como %2.").arg(when, keptName);
+        }
+    }
+
     // Limpa estado em memória.
     if (editorHost) editorHost->disable();
     if (docCache) docCache->clear();
@@ -7624,22 +8113,32 @@ bool MainWindow::loadProjectFrom(const QString& root, QString* errorOut)
 
     applyProjectRoot(root);
 
-    // Carrega index, se existir.
-    const QString indexPath = ProjectStorage::indexPath(root);
-    if (QFile::exists(indexPath)) {
-        bool ok = false;
-        QString readErr;
-        const QJsonObject obj = ProjectStorage::readIndex(root, &ok, &readErr);
-        if (!ok) {
-            if (errorOut) *errorOut = readErr;
-            loadingToast->deleteLater();
-            return false;
-        }
-        projectModel->loadFromJson(obj);
+    // Carrega o índice lido lá em cima, se existir.
+    if (hasIndex) {
+        projectModel->loadFromJson(indexObj);
         applyProjectTypeDefaults();
     }
 
     if (elementsStore) elementsStore->load();
+    // Trava das fichas e das falas (09/12/2026): se o arquivo não abriu, o store fica só leitura e o
+    // usuário fica sabendo; se veio da cópia .anterior, entra no aviso de recuperação.
+    QString lockedNote;
+    if (elementsStore) {
+        if (!elementsStore->recoveryNote().isEmpty()) {
+            if (!recoveredNote.isEmpty()) recoveredNote += QStringLiteral("\n\n");
+            recoveredNote += elementsStore->recoveryNote();
+            elementsStore->save();
+        } else if (elementsStore->loadFailed()) {
+            lockedNote = tr("O arquivo das fichas (elements.json) não abriu. Para não apagar nada, o Qenna não vai "
+                            "gravar mudanças nas fichas até você reabrir o projeto. Se ele estiver numa pasta de "
+                            "nuvem ou o antivírus estiver segurando o arquivo, feche o Qenna, espere um pouco e abra de novo.");
+        }
+    }
+    if (dialogueStore && dialogueStore->loadFailed()) {
+        if (!lockedNote.isEmpty()) lockedNote += QStringLiteral("\n\n");
+        lockedNote += tr("O arquivo das falas detectadas (dialogs.json) não abriu. As correções de falas não serão "
+                         "gravadas até você reabrir o projeto, para não apagar as que já existem.");
+    }
 
     // Restaura estado de detecção (nunca/ignorados) salvo por projeto —
     // decisão do usuário nunca deve precisar ser repetida (ver saveDetectionState).
@@ -7666,6 +8165,19 @@ bool MainWindow::loadProjectFrom(const QString& root, QString* errorOut)
     // Mostra a janela principal agora que tem projeto pra editar. Útil quando
     // o app começou escondido (sem autoOpen) e o user escolheu pelo menu.
     if (!isVisible()) show();
+    if (!recoveredNote.isEmpty()) {
+        // Grava já o índice recuperado, pra o projeto não ficar sem project.mira.json.
+        if (projectSaver) projectSaver->saveProject();
+        QTimer::singleShot(0, this, [this, recoveredNote]() {
+            QMessageBox::information(this, tr("Projeto recuperado"), recoveredNote);
+        });
+    }
+    if (!lockedNote.isEmpty()) {
+        QTimer::singleShot(0, this, [this, lockedNote]() {
+            QMessageBox::warning(this, tr("Arquivo do projeto não abriu"), lockedNote);
+        });
+    }
+    maybeShowMapMoved();
     return true;
 }
 
@@ -7835,6 +8347,10 @@ void MainWindow::startBackup(bool automatic)
             showBackupToast(tr("Backup concluído"), saved, BackupToastState::Done);
         } else if (error.isEmpty() || quiet) {
             if (m_backupToast) m_backupToast->hide();
+        } else if (!zipPath.isEmpty()) {
+            // Arquivo que não deu pra ler: cópia parcial guardada como "(incompleto)".
+            if (automatic) m_backupFailWarnedThisSession = true;
+            showBackupToast(tr("Backup incompleto"), error, BackupToastState::Failed);
         } else if (automatic) {
             m_backupFailWarnedThisSession = true;
             showBackupToast(tr("Backup automático falhou"), error, BackupToastState::Failed);
@@ -8212,10 +8728,11 @@ void MainWindow::startUpdateDownload()
     return;
 #endif
 #ifdef Q_OS_LINUX
-    // No Linux o app é um AppImage: um arquivo só, que se troca pelo novo.
-    // Fora de um AppImage (compilado na mão, pacote de distro) ou numa pasta
-    // sem permissão de escrita, não tem o que trocar: abre a página.
-    if (!linuxSelfUpdatePossible()) {
+    // No Linux o app é um AppImage (um arquivo só, que se troca pelo novo) ou
+    // o nosso .deb (baixa o novo e o sistema instala, pedindo a senha). Fora
+    // disso (compilado na mão, pacote de outra pessoa) ou numa pasta sem
+    // permissão de escrita, não tem o que trocar: abre a página.
+    if (!linuxSelfUpdatePossible() && !linuxDebUpdatePossible()) {
         if (!m_updateDownloadUrl.isEmpty()) QDesktopServices::openUrl(QUrl(m_updateDownloadUrl));
         if (m_updateToast) m_updateToast->hide();
         return;
@@ -8241,7 +8758,9 @@ void MainWindow::startUpdateDownload()
 
     const QString tempDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
 #ifdef Q_OS_LINUX
-    const QString fileName = QStringLiteral("qenna-writer-%1.AppImage").arg(m_updateVersion);
+    const QString fileName = linuxDebUpdatePossible()
+        ? QStringLiteral("qenna-writer-%1.deb").arg(m_updateVersion)
+        : QStringLiteral("qenna-writer-%1.AppImage").arg(m_updateVersion);
 #else
     const QString fileName = QStringLiteral("qenna-writer-setup-%1.exe").arg(m_updateVersion);
 #endif
@@ -8319,6 +8838,7 @@ void MainWindow::launchDownloadedInstaller(const QString& destPath)
     // O quit() lá embaixo NÃO passa pelo closeEvent — sem isto, o que o
     // autosave ainda não tinha gravado se perdia no update. Mesmo salvamento
     // do fechamento normal; se falhar, não fecha o app.
+    if (worldStore) worldStore->flush();
     if (projectSaver) {
         if (editorHost) editorHost->syncEditorToCache();
         if ((projectSaver->hasDirtyContent() || projectSaver->isSaving())
@@ -8371,6 +8891,7 @@ void MainWindow::launchDownloadedInstaller(const QString& destPath)
         ::TerminateProcess(::GetCurrentProcess(), 0);
     }).detach();
 #elif defined(Q_OS_LINUX)
+    if (linuxDebUpdatePossible()) { installDebUpdate(destPath); return; }
     // O AppImage novo entra no lugar do que está rodando. No Linux dá pra
     // trocar um arquivo em uso: o processo atual segue com o antigo (que só
     // some do disco quando ele fecha) e quem abrir o caminho já pega o novo.
@@ -8408,6 +8929,59 @@ bool MainWindow::linuxSelfUpdatePossible() const
     if (appImage.isEmpty()) return false;
     const QFileInfo fi(appImage);
     return fi.isFile() && QFileInfo(fi.absolutePath()).isWritable();
+}
+
+bool MainWindow::linuxDebUpdatePossible() const
+{
+    if (!qEnvironmentVariableIsEmpty("APPIMAGE")) return false;
+    if (!QCoreApplication::applicationDirPath().startsWith(QLatin1String("/opt/qenna-writer"))) return false;
+    return !QStandardPaths::findExecutable(QStringLiteral("pkexec")).isEmpty()
+        && !QStandardPaths::findExecutable(QStringLiteral("apt-get")).isEmpty();
+}
+
+// O .deb novo, instalado pelo apt com a senha de administrador (a janela de
+// senha é a do próprio sistema, via pkexec). O app segue aberto enquanto
+// isso: o Linux deixa trocar os arquivos de um programa em uso, e o que está
+// rodando continua com os antigos até fechar. Deu certo, reabre na versão
+// nova. Senha cancelada: volta pro aviso, sem erro.
+void MainWindow::installDebUpdate(const QString& debPath)
+{
+    if (m_updateToastBtn) {
+        m_updateToastBtn->setEnabled(false);
+        m_updateToastBtn->setText(tr("Instalando…"));
+    }
+    if (m_updateToastCancelBtn) m_updateToastCancelBtn->hide();
+    if (m_updateToastProgress) m_updateToastProgress->hide();
+    if (m_updateToast) { m_updateToast->adjustSize(); positionUpdateToast(); }
+
+    auto* proc = new QProcess(this);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    connect(proc, &QProcess::finished, this, [this, proc, debPath](int code, QProcess::ExitStatus st) {
+        const QString out = QString::fromLocal8Bit(proc->readAll()).trimmed();
+        proc->deleteLater();
+        // 126: a pessoa fechou a janela de senha; 127: senha não autorizada
+        if (st == QProcess::NormalExit && (code == 126 || code == 127)) {
+            resetUpdateToastIdle();
+            return;
+        }
+        if (st != QProcess::NormalExit || code != 0) {
+            // as duas últimas linhas do apt costumam dizer o porquê
+            const QStringList lines = out.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            QString why = lines.mid(qMax(0, int(lines.size()) - 2)).join(QLatin1Char(' '));
+            if (why.isEmpty()) why = tr("erro %1").arg(code);
+            if (why.contains(QLatin1String("lock"), Qt::CaseInsensitive))
+                why = tr("o sistema está instalando outra coisa agora. Tente de novo em alguns minutos.");
+            showUpdateDownloadError(tr("Não consegui instalar a versão nova: %1").arg(why));
+            return;
+        }
+        QFile::remove(debPath);
+        QSettings().remove(QStringLiteral("update/setupVersion"));
+        QProcess::startDetached(QStringLiteral("/opt/qenna-writer/bin/qenna-writer"), {});
+        qApp->quit();
+    });
+    proc->start(QStringLiteral("pkexec"),
+                { QStringLiteral("apt-get"), QStringLiteral("install"), QStringLiteral("-y"),
+                  QStringLiteral("--allow-downgrades"), QFileInfo(debPath).absoluteFilePath() });
 }
 #endif
 
@@ -8986,6 +9560,9 @@ void MainWindow::onNewProjectRequested()
     applyProjectRoot(fullPath);
     if (detailsDlg.projectType() == QLatin1String("screenplay") && !detailsDlg.importPath().isEmpty())
         importFountainIntoProject(detailsDlg.importPath());
+    // Projeto novo já nasce com o livro e o Capítulo 1 (ou a Sequência 1) aberto:
+    // antes abria só com as gavetas, e muita gente não achava onde escrever (10/12/2026).
+    const bool seededChapter = projectModel->manuscripts().isEmpty() && seedFirstChapter();
     applyProjectTypeDefaults();
     // Projeto novo não passa pelo loaded(): sem isto, o corretor ficaria no
     // idioma do projeto que estava aberto antes.
@@ -9001,7 +9578,40 @@ void MainWindow::onNewProjectRequested()
     // Fecha o Main Menu se estiver aberto e mostra a janela principal.
     if (mainMenuDialog && mainMenuDialog->isVisible()) mainMenuDialog->accept();
     if (!isVisible()) show();
+    if (seededChapter && editor) editor->setFocus();
     maybeOfferThemeWelcome();
+    maybeOfferTour();
+}
+
+QString MainWindow::createDefaultManuscript()
+{
+    if (!projectModel) return QString();
+    Manuscript ms;
+    ms.id = ProjectModel::uid();
+    ms.title = projectModel->projectName();
+    ms.html = QStringLiteral("<p></p>");
+    projectModel->addManuscript(ms);
+    projectModel->setActiveManuscriptId(ms.id);
+    if (!projectRoot.isEmpty()) ProjectStorage::ensureManuscriptDirs(projectRoot, ms.id);
+    return ms.id;
+}
+
+bool MainWindow::seedFirstChapter()
+{
+    if (!projectModel || !editorHost) return false;
+    const QString msId = createDefaultManuscript();
+    if (msId.isEmpty()) return false;
+    Chapter c;
+    c.id = ProjectModel::uid();
+    c.manuscriptId = msId;   // título vazio: a gaveta mostra "Capítulo 1" (ou "Sequência 1"), no idioma do app
+    projectModel->addChapter(c);
+    projectModel->setActiveChapterId(c.id);
+    EditorHost::ViewMode vm;
+    vm.type = EditorHost::ChapterDoc;
+    vm.manuscriptId = msId;
+    vm.chapterId = c.id;
+    editorHost->setViewMode(vm);
+    return true;
 }
 
 void MainWindow::onNewIdeaRequested()
@@ -9034,6 +9644,7 @@ void MainWindow::onNewIdeaRequested()
     raise();
     activateWindow();
     maybeOfferThemeWelcome();
+    maybeOfferTour();
 }
 
 // Primeiro projeto ou primeira ideia: a janela de escolher o tema (uma vez só).
@@ -9356,6 +9967,8 @@ void MainWindow::positionExternalScrollBar()
         sbH
     );
     externalScrollBar->raise();
+    // Penina Typist: a máquina passa na frente da barra.
+    if (m_typist && m_typist->isVisible()) externalScrollBar->stackUnder(m_typist);
     // externalScrollBar é filho de container, mesmo pai dos painéis flutuantes
     // (Pensário, RefMenu, Estatísticas...) — o raise() acima venceria o z-order
     // deles toda vez que o editor rolasse/redimensionasse (ex.: usuário rolando
@@ -9366,6 +9979,7 @@ void MainWindow::positionExternalScrollBar()
     if (pensarioPanel && pensarioPanel->isVisible()) pensarioPanel->raise();
     if (refMenuPanel && refMenuPanel->isVisible()) refMenuPanel->raise();
     if (statsPanel && statsPanel->isVisible()) statsPanel->raise();
+    if (ganchosPanel && ganchosPanel->isVisible()) ganchosPanel->raise();
     positionAutoNavHint();
 }
 
@@ -9398,6 +10012,7 @@ void MainWindow::updatePanelInsets()
     const int right = chromeInset(Qt::RightEdge);
     if (pensarioPanel) { pensarioPanel->setTopInset(top); pensarioPanel->setRightInset(right); }
     if (statsPanel)    { statsPanel->setTopInset(top);    statsPanel->setRightInset(right); }
+    if (ganchosPanel)  { ganchosPanel->setTopInset(top);  ganchosPanel->setRightInset(right); }
     if (aiChatPanel)   { aiChatPanel->setTopInset(top);   aiChatPanel->setRightInset(right); }
     // RefMenu e janela propria: so guarda o valor e se afasta quando for abrir.
     if (refMenuPanel)  { refMenuPanel->setRightInset(right); }
@@ -9822,7 +10437,8 @@ void MainWindow::onSettingsRequested()
 {
     if (!settingsPanel) {
         settingsPanel = new SettingsPanel(this);
-        settingsPanel->setAvailableSpellLanguages(SpellChecker::availableLanguages());
+        settingsPanel->setAvailableSpellLanguages(SpellChecker::availableLanguages(),
+                                                  SpellChecker::downloadableLanguages());
         connect(settingsPanel, &SettingsPanel::themesRequested, this, &MainWindow::onThemePanelRequested);
 
         connect(settingsPanel, &SettingsPanel::glossaryInTextChanged, this, [this](bool on) {
@@ -10005,7 +10621,8 @@ void MainWindow::runExport(const Exporter::Selection& sel)
     Exporter exporter(projectModel, projectRoot, exportDocStyle());
     QString err;
     bool nothing = false;
-    const bool ok = exporter.run(sel, this, &err, &nothing);
+    const bool ok = sel.formats.size() > 1 ? exporter.runMany(sel, this, &err, &nothing)
+                                           : exporter.run(sel, this, &err, &nothing);
     if (ok) {
         // Toast flutuante de sucesso (mesmo padrão da "Nova cena criada").
         if (editorContainer) {
@@ -10410,6 +11027,7 @@ void MainWindow::positionPageGlow()
     if (backgroundWidget)
         backgroundWidget->setSheetRect(sheet.isEmpty() || pageModeEnabled() ? QRect() : QRect(vp->mapTo(this, sheet.topLeft()), sheet.size()));
     syncDeskPages();
+    if (m_typist) m_typist->sync();
 
     const QColor c = parseColor(Theme::pageShadowColor());
     if (!Theme::pageGlowEnabled() || c.alpha() == 0) {
@@ -10996,7 +11614,7 @@ void MainWindow::refreshDrawerSceneStrip()
 
 void MainWindow::openAISelectionChat()
 {
-    if (!editor) return;
+    if (!editor || !AiGate::enabled()) return;
     QTextCursor cur = editor->textCursor();
     if (!cur.hasSelection()) return;
 
@@ -11153,6 +11771,8 @@ void MainWindow::showCharacterSheet(const QString& itemId)
     panel->openItem(itemId);
     // O contador passa a refletir a ficha em foco.
     if (wordCounter) wordCounter->setActiveSheetItem(itemId);
+    // A ficha não é datilografada: a máquina do Typist sai de cena.
+    if (m_typist) m_typist->setSuspended(true);
     positionCharacterSheet();
     panel->show();
     panel->raise();
@@ -11174,6 +11794,7 @@ void MainWindow::hideCharacterSheet()
 {
     if (characterSheetPanel && characterSheetPanel->isVisible())
         characterSheetPanel->hide();
+    if (m_typist) m_typist->setSuspended(false);
     // Contador volta ao escopo normal.
     if (wordCounter) wordCounter->setActiveSheetItem(QString());
     // Espelha o hide de showCharacterSheet() — sem isso a barra flutuante
@@ -11311,10 +11932,13 @@ OutlinePanel* MainWindow::ensureOutlinePanel()
 {
     if (!outlinePanel) {
         outlinePanel = new OutlinePanel(projectModel, this);
+        connect(outlinePanel, &OutlinePanel::tipsRequested, this, [this]() { showPanelTips(QStringLiteral("outline")); });
         PanelGlass::attach(outlinePanel);
         outlinePanel->setWordCounter(wordCounter);
         outlinePanel->setDialogueStore(dialogueStore);
         outlinePanel->setElementsStore(elementsStore);
+        outlinePanel->tipsDue = [this](const QString& id) { return toolTipsDue(id); };
+        outlinePanel->tipsSeen = [this](const QString& id) { markToolTipsSeen(id); };
         outlinePanel->setDocTextResolver([this](const QString& key) {
             return docTextForLink(key);
         });
@@ -11337,6 +11961,12 @@ OutlinePanel* MainWindow::ensureOutlinePanel()
             return QString();
         });
         outlinePanel->setProjectRoot(projectRoot);
+        if (editorHost) {
+            const auto vm = editorHost->scopeViewMode();
+            if (vm.type == EditorHost::SceneDoc || vm.type == EditorHost::ChapterDoc)
+                outlinePanel->setEditorLocation(vm.manuscriptId, vm.chapterId,
+                                                vm.type == EditorHost::SceneDoc ? vm.sceneIndex : -1);
+        }
 
         connect(outlinePanel, &OutlinePanel::closeRequested, this, [this]() {
             leftBar->clearSelection();
@@ -11391,6 +12021,7 @@ TimelinePanel* MainWindow::ensureTimelinePanel()
 {
     if (!timelinePanel) {
         timelinePanel = new TimelinePanel(this);
+        connect(timelinePanel, &TimelinePanel::tipsRequested, this, [this]() { showPanelTips(QStringLiteral("timeline")); });
         connect(timelinePanel, &TimelinePanel::closeRequested, this, [this]() {
             leftBar->clearSelection();
         });
@@ -11398,6 +12029,8 @@ TimelinePanel* MainWindow::ensureTimelinePanel()
         timelinePanel->setElementsStore(elementsStore);
         timelinePanel->setTerritorioStore(territorioStore);
         timelinePanel->setPresenceProvider(m_presenceProvider);
+        timelinePanel->tipsDue = [this](const QString& id) { return toolTipsDue(id); };
+        timelinePanel->tipsSeen = [this](const QString& id) { markToolTipsSeen(id); };
         timelinePanel->setDocTextResolver([this](const QString& key) {
             // "full:" = capítulo inteiro, pro resumo pela IA no Preencher
             if (key.startsWith(QStringLiteral("full:"))) return docTextForLink(key.mid(5), 0);
@@ -11434,6 +12067,107 @@ TimelinePanel* MainWindow::ensureTimelinePanel()
     return timelinePanel;
 }
 
+void MainWindow::syncCriadorSources()
+{
+    if (!criadorWindow) return;
+    WorldCatalog::Sources s;
+    s.world = worldStore;
+    s.places = territorioStore;
+    s.project = projectModel;
+    s.elements = elementsStore;
+    // Eventos = os da Timeline (fonte única).
+    s.events = [this]() {
+        QList<WorldCatalog::EventRef> out;
+        for (const auto& ev : ensureTimelinePanel()->allEvents()) out.append({ev.id, ev.title, ev.placeId});
+        return out;
+    };
+    // Artigos: o texto do personagem é o documento da gaveta. Mesmo caminho do
+    // Explorar do Mapa: o editor descarrega no cache, o cache recebe o texto
+    // novo, o editor recarrega se estiver mostrando aquele documento.
+    s.cache = docCache;
+    s.root = projectRoot;
+    s.syncEditor = [this]() { if (editorHost) editorHost->syncEditorToCache(); };
+    s.itemEdited = [this](const QString& itemId) {
+        if (editorHost) {
+            const auto vm = editorHost->viewMode();
+            if (vm.type == EditorHost::DrawerDoc && vm.itemId == itemId) editorHost->reloadFromCache();
+        }
+        if (projectSaver) projectSaver->saveProject();
+    };
+    s.memories = memoriesStore;
+    s.spell = spellChecker;
+    // Calendário do mundo: "+ novo evento neste dia" cria o evento na Timeline (fonte única).
+    s.createEvent = [this](const QString& marker) { return ensureTimelinePanel()->promptWorldEvent(marker); };
+    s.presence = m_presenceProvider;
+    s.systems = construtorStore;   // Sistemas (04/12): o Construtor mora no Criador 3.0
+    criadorWindow->setSources(s);
+    criadorWindow->setGalaxyLink(cartoProjectLink());
+}
+
+// Sistema (e regra) também abre no Criador de Mundos novo (04/12/2026): a regra pisca na coluna das Regras.
+void MainWindow::openCriadorSystem(const QString& systemId, const QString& nodeId)
+{
+    CriadorWindow* w = ensureCriadorWindow();
+    if (rightBar) rightBar->watchPanel(RightBar::Construtor, w);
+    w->show();
+    w->raise();
+    w->activateWindow();
+    w->openSystem(systemId, nodeId);
+}
+
+// Lugar e artigo de lugar abrem no Criador de Mundos novo.
+void MainWindow::openCriadorPlace(const QString& placeId, const QString& nodeId)
+{
+    CriadorWindow* w = ensureCriadorWindow();
+    if (rightBar) rightBar->watchPanel(RightBar::Construtor, w);
+    w->show();
+    w->raise();
+    w->activateWindow();
+    w->openPlaceArticle(placeId, nodeId);
+}
+
+CriadorWindow* MainWindow::ensureCriadorWindow()
+{
+    if (!criadorWindow) {
+        criadorWindow = new CriadorWindow(WorldCatalog::Sources{}, this);
+        connect(criadorWindow, &CriadorWindow::tipsRequested, this, [this]() { showPanelTips(QStringLiteral("criador")); });
+        connect(criadorWindow, &CriadorWindow::openCharacterSheetRequested, this,
+                [this](const QString& drawerKey, const QString& itemId) {
+                    if (refMenuPanel) refMenuPanel->openForDrawer(drawerKey, itemId);
+                });
+        // Porta pro Mapa (decisão do Pe, 30/11): abre o Explorar já no território.
+        connect(criadorWindow, &CriadorWindow::openOnMapRequested, this, [this](const QString& placeId) {
+            // Projeto sem mapa nenhum: nem abre o Mapa, o Criador avisa.
+            carto::Store maps;
+            maps.setProjectRoot(projectRoot);
+            maps.loadManifest();
+            if (maps.maps().isEmpty()) {
+                criadorWindow->flash(tr("Este projeto ainda não tem mapa. Crie um no Mapa e desenhe os territórios pra usar o \"ver no mapa\"."));
+                return;
+            }
+            showCartoPanel();
+            QTimer::singleShot(0, this, [this, placeId]() {
+                if (cartoPanel) cartoPanel->revealPlace(placeId);   // se não achar, o Mapa avisa
+            });
+        });
+        connect(criadorWindow, &CriadorWindow::newEarthMapRequested, this, [this]() {
+            showCartoPanel();
+            QTimer::singleShot(0, this, [this]() { if (cartoPanel) cartoPanel->newMapWindow(); });
+        });
+        // Mesa do cartógrafo: as ferramentas de pintar abrem o Mapa em tela inteira já com elas
+        connect(criadorWindow, &CriadorWindow::openMapToolRequested, this, [this](const QString& placeId, const QString& tool) {
+            showCartoPanel();
+            QTimer::singleShot(0, this, [this, placeId, tool]() {
+                if (!cartoPanel) return;
+                if (!placeId.isEmpty()) cartoPanel->revealPlace(placeId);
+                cartoPanel->useTool(tool);
+            });
+        });
+        syncCriadorSources();
+    }
+    return criadorWindow;
+}
+
 TerritorioWindow* MainWindow::ensureTerritorioWindow()
 {
     if (!territorioWindow) {
@@ -11468,7 +12202,10 @@ TerritorioWindow* MainWindow::ensureTerritorioWindow()
 // o cache recebe o texto novo, o editor recarrega se estiver mostrando ele.
 void MainWindow::connectCartoProject()
 {
-    if (!cartoPanel) return;
+    if (cartoPanel) cartoPanel->setProjectLink(cartoProjectLink());
+}
+carto::ProjectLink MainWindow::cartoProjectLink()
+{
     carto::ProjectLink l;
     l.model = projectModel;
     l.elements = elementsStore;
@@ -11497,11 +12234,7 @@ void MainWindow::connectCartoProject()
         editorHost->setViewMode(vm);
         raise(); activateWindow();
     };
-    l.openPlace = [this](const QString& placeId, const QString& nodeId) {
-        TerritorioWindow* w = ensureTerritorioWindow();
-        w->openNode(placeId, nodeId);
-        w->show(); w->raise(); w->activateWindow();
-    };
+    l.openPlace = [this](const QString& placeId, const QString& nodeId) { openCriadorPlace(placeId, nodeId); };
     // a folha da Criação Livre usa o mesmo corretor, sinônimos, glossário, leitura em voz alta e fontes
     l.spell = spellChecker;
     l.synonyms = [this](const QString& w) -> QStringList { return editor && editor->synonymProvider() ? editor->synonymProvider()(w) : QStringList(); };
@@ -11520,14 +12253,10 @@ void MainWindow::connectCartoProject()
         else readAloud->speakDocument(readAloudExternalDoc, start);
     };
     l.fonts = [this]() { return availableFontFamilies; };
-    l.openSystem = [this](const QString& systemId, const QString& nodeId) {
-        TerritorioWindow* w = ensureTerritorioWindow();
-        w->openConstrutorNode(systemId, nodeId);
-        w->show(); w->raise(); w->activateWindow();
-    };
+    l.openSystem = [this](const QString& systemId, const QString& nodeId) { openCriadorSystem(systemId, nodeId); };
     l.save = [this]() { if (projectSaver) projectSaver->saveProject(); };
     l.openHelp = [this](const QString& topic) { if (helpPanel) helpPanel->openTopic(topic); };
-    cartoPanel->setProjectLink(l);
+    return l;
 }
 
 // O Mapa (Qenna Map): a mesma janela pela LeftBar e pelo Criador de Mundos.
@@ -11535,7 +12264,11 @@ void MainWindow::showCartoPanel()
 {
     if (!cartoPanel) {
         cartoPanel = new carto::Panel(this);
+        connect(cartoPanel, &carto::Panel::tipsRequested, this, [this]() { showPanelTips(QStringLiteral("mapa")); });
         connect(cartoPanel, &carto::Panel::closeRequested, this, [this]() { leftBar->clearSelection(); });
+        // Dicas do Mapa (Tutorial Lab 4): na primeira vez que o editor abre com um mundo.
+        cartoPanel->tipsDue = [this]() { return toolTipsDue(QStringLiteral("mapa")); };
+        connect(cartoPanel, &carto::Panel::tipsFinished, this, [this](bool) { markToolTipsSeen(QStringLiteral("mapa")); });
         if (!projectRoot.isEmpty()) cartoPanel->setProjectRoot(projectRoot);
         connectCartoProject();
     }
@@ -12328,6 +13061,7 @@ void MainWindow::offerProjectWideRename(const QString& elementId, const QString&
     RenameService svc(projectModel, elementsStore, projectRoot);
     svc.setDialogueStore(dialogueStore);
     svc.setMemoriesStore(memoriesStore);
+    svc.setGanchoStore(ganchoStore);
     svc.setMapPinsStore(mapPinsStore);
     svc.setConstrutorStore(construtorStore);
     svc.setTerritorioStore(territorioStore);
@@ -12399,7 +13133,7 @@ QString MainWindow::currentEditorDocTitle() const
 
 void MainWindow::generateImageFromSelection()
 {
-    if (!editor) return;
+    if (!editor || !AiGate::enabled()) return;
     QTextCursor cur = editor->textCursor();
     if (!cur.hasSelection()) return;
 
